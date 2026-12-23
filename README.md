@@ -2,7 +2,7 @@
 
 DocuMind is a production-minded, evidence-grounded RAG application. Users will upload technical documentation and ask questions that are answered from retrieved source passages, with claim-level citations and verification.
 
-**Current status: Milestone 0 — project foundation.** This milestone boots PostgreSQL with pgvector, a FastAPI health/readiness API, and a React placeholder. Document upload, parsing, embeddings, retrieval, the LangGraph agent, chat, citations, and evaluation are not implemented yet.
+**Current status: Milestone 1 — database schema and persistence foundation.** This milestone adds PostgreSQL collections, documents, and chunks, numbered SQL migrations, a synchronous psycopg pool, and repository persistence. Document upload, parsing, embeddings, retrieval, the LangGraph agent, chat, citations, and evaluation are not implemented yet.
 
 ## Prerequisites
 
@@ -24,6 +24,8 @@ PostgreSQL with pgvector runs through Docker Compose. A native PostgreSQL instal
 ├── docker-compose.yml          # PostgreSQL 17 + pgvector
 ├── infra/postgres/init.sql     # CREATE EXTENSION vector
 ├── backend/                    # FastAPI app, uv, Pytest, Ruff
+│   ├── sql/                    # Numbered SQL migrations
+│   └── app/migrate.py          # Explicit migration runner
 └── frontend/                   # React, TypeScript, Vite, Tailwind CSS
 ```
 
@@ -38,13 +40,19 @@ cp .env.example .env
 docker compose up -d
 ```
 
-`.env` is gitignored. M0 starts without an OpenAI API key.
+`.env` is gitignored. M1 starts without an OpenAI API key.
 
-Start the API:
+Apply the database schema. The API does not migrate on boot:
 
 ```bash
 cd backend
 uv sync --group dev
+uv run python -m app.migrate
+```
+
+Start the API:
+
+```bash
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
@@ -61,7 +69,7 @@ Then open [http://localhost:5173](http://localhost:5173). The Vite dev server pr
 ## Health checks
 
 - `GET /api/health` — process liveness. Returns 200 when the API is up. Does not touch the database.
-- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable and the `vector` extension is installed; otherwise 503.
+- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable, the `vector` extension is installed, and migration `001` is recorded; otherwise 503.
 
 ```bash
 curl -sS http://127.0.0.1:8000/api/health
@@ -70,7 +78,7 @@ curl -sS http://127.0.0.1:8000/api/ready
 
 ## Tests and lint
 
-Ordinary backend tests, including the skippable Compose integration test:
+Ordinary backend tests, including skippable Compose integration tests:
 
 ```bash
 cd backend
@@ -79,7 +87,7 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-The integration readiness test skips if Compose Postgres is unavailable. That keeps everyday `pytest` usable without Docker.
+Integration tests skip if Compose Postgres is unavailable. That keeps everyday `pytest` usable without Docker. After Compose is up, apply migrations before expecting `/api/ready` or integration tests to succeed.
 
 Frontend:
 
@@ -89,7 +97,7 @@ npm run build
 npm run lint
 ```
 
-## M0 acceptance gate
+## M1 acceptance gate
 
 Run this gate with Compose Postgres already up:
 
@@ -100,26 +108,25 @@ docker compose exec postgres psql -U documind -d documind -c "SELECT extname, ex
 
 cd backend
 uv sync --group dev
+uv run python -m app.migrate
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest
+uv run pytest -m integration
 uv run pytest -m integration
 
 # with the API running on port 8000:
 curl -sS http://127.0.0.1:8000/api/health
 curl -sS http://127.0.0.1:8000/api/ready
-
-cd ../frontend
-npm run build
 ```
 
-The M0 gate requires `/api/ready` and the integration readiness check to succeed against PostgreSQL with pgvector.
+The M1 gate requires a successful migration, `/api/ready` with `schema: ok`, and two consecutive integration runs against the same PostgreSQL volume.
 
-If the `vector` extension is missing after a Compose change, reset the local volume with `docker compose down -v` and start Compose again. `infra/postgres/init.sql` runs only on an empty volume.
+If the `vector` extension is missing after a Compose change, reset the local volume with `docker compose down -v` and start Compose again. `infra/postgres/init.sql` runs only on an empty volume. Application tables are created by `uv run python -m app.migrate`, not by Compose init.
 
 ## Architecture notes for later milestones
 
-These decisions are approved for later work and are not implemented in M0:
+These decisions are approved for later work and are not implemented in M1:
 
 - PostgreSQL with pgvector is the only database and vector store.
 - Hybrid retrieval will combine PostgreSQL full-text search, pgvector cosine search, Reciprocal Rank Fusion, FastEmbed reranking, and neighboring-chunk expansion.

@@ -26,3 +26,16 @@ def test_settings_accept_postgres_url(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.llm_fast_model == ""
     assert settings.llm_answer_model == ""
     assert settings.llm_judge_model == ""
+    assert settings.db_pool_min_size == 1
+    assert settings.db_pool_max_size == 5
+
+
+def test_settings_reject_inverted_pool_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://documind:documind@127.0.0.1:5432/documind",
+    )
+    monkeypatch.setenv("DB_POOL_MIN_SIZE", "4")
+    monkeypatch.setenv("DB_POOL_MAX_SIZE", "2")
+    with pytest.raises(ValidationError, match="DB_POOL_MAX_SIZE"):
+        Settings(_env_file=None)

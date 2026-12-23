@@ -18,6 +18,7 @@ def ready() -> JSONResponse:
         "status": "ok" if result["ready"] else "unavailable",
         "postgres": result["postgres"],
         "pgvector": result["pgvector"],
+        "schema": result["schema"],
     }
     return JSONResponse(
         status_code=200 if result["ready"] else 503,
