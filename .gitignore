@@ -1,0 +1,33 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+# Node
+node_modules/
+dist/
+build/
+# IDE
+.idea/
+.vscode/
+.cursor/
+# OS
+.DS_Store
+# Logs
+*.log
+# M0 generated artifacts
+*.egg-info/
+frontend/.vite/
+# Coverage
+.coverage
+htmlcov/
+coverage.xml
+# Local uploads (later milestones)
+uploads/
