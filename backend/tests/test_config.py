@@ -45,6 +45,10 @@ def test_settings_accept_postgres_url(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.embedding_max_retries == 3
     assert settings.embedding_batch_size == 64
     assert settings.embedding_dimensions == 1536
+    assert settings.retrieval_fts_candidate_limit == 40
+    assert settings.retrieval_vector_candidate_limit == 40
+    assert settings.retrieval_result_limit == 8
+    assert settings.retrieval_max_query_characters == 2000
 
 
 def test_settings_reject_inverted_pool_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,6 +105,67 @@ def test_settings_reject_invalid_m2_limits(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setenv("EMBEDDING_MAX_RETRIES", "3")
     monkeypatch.setenv("PENDING_HEARTBEAT_TIMEOUT_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_settings_retrieval_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://documind:documind@127.0.0.1:5432/documind",
+    )
+    monkeypatch.delenv("RETRIEVAL_FTS_CANDIDATE_LIMIT", raising=False)
+    monkeypatch.delenv("RETRIEVAL_VECTOR_CANDIDATE_LIMIT", raising=False)
+    monkeypatch.delenv("RETRIEVAL_RESULT_LIMIT", raising=False)
+    monkeypatch.delenv("RETRIEVAL_MAX_QUERY_CHARACTERS", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.retrieval_fts_candidate_limit == 40
+    assert settings.retrieval_vector_candidate_limit == 40
+    assert settings.retrieval_result_limit == 8
+    assert settings.retrieval_max_query_characters == 2000
+
+
+def test_settings_accept_custom_retrieval_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://documind:documind@127.0.0.1:5432/documind",
+    )
+    monkeypatch.setenv("RETRIEVAL_FTS_CANDIDATE_LIMIT", "12")
+    monkeypatch.setenv("RETRIEVAL_VECTOR_CANDIDATE_LIMIT", "15")
+    monkeypatch.setenv("RETRIEVAL_RESULT_LIMIT", "5")
+    monkeypatch.setenv("RETRIEVAL_MAX_QUERY_CHARACTERS", "500")
+    settings = Settings(_env_file=None)
+    assert settings.retrieval_fts_candidate_limit == 12
+    assert settings.retrieval_vector_candidate_limit == 15
+    assert settings.retrieval_result_limit == 5
+    assert settings.retrieval_max_query_characters == 500
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("RETRIEVAL_FTS_CANDIDATE_LIMIT", "0"),
+        ("RETRIEVAL_FTS_CANDIDATE_LIMIT", "-1"),
+        ("RETRIEVAL_VECTOR_CANDIDATE_LIMIT", "0"),
+        ("RETRIEVAL_VECTOR_CANDIDATE_LIMIT", "-1"),
+        ("RETRIEVAL_RESULT_LIMIT", "0"),
+        ("RETRIEVAL_RESULT_LIMIT", "-1"),
+        ("RETRIEVAL_MAX_QUERY_CHARACTERS", "0"),
+        ("RETRIEVAL_MAX_QUERY_CHARACTERS", "-1"),
+        ("RETRIEVAL_FTS_CANDIDATE_LIMIT", "1.5"),
+        ("RETRIEVAL_RESULT_LIMIT", "eight"),
+    ],
+)
+def test_settings_reject_invalid_retrieval_limits(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://documind:documind@127.0.0.1:5432/documind",
+    )
+    monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
 

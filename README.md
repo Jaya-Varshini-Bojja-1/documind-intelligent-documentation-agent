@@ -2,7 +2,7 @@
 
 DocuMind is a production-minded, evidence-grounded RAG application. Users will upload technical documentation and ask questions that are answered from retrieved source passages, with claim-level citations and verification.
 
-**Current status: Milestone 2 — document ingestion.** This milestone adds original-file storage, format validation, extraction, chunking, embeddings, ingestion recovery, and a collection-scoped HTTP API. Retrieval, the LangGraph agent, chat, citations, and evaluation are not implemented yet.
+**Current status: Milestone 3 — hybrid retrieval.** This milestone adds collection-scoped PostgreSQL full-text search, exact pgvector cosine retrieval, Reciprocal Rank Fusion, and evidence chunks with citation metadata. The LangGraph agent, chat, answer generation, reranking, and evaluation are not implemented yet.
 
 ## Prerequisites
 
@@ -26,12 +26,13 @@ PostgreSQL with pgvector runs through Docker Compose. A native PostgreSQL instal
 ├── backend/                    # FastAPI app, uv, Pytest, Ruff
 │   ├── sql/                    # Numbered SQL migrations
 │   ├── app/ingest/             # Validation, extraction, chunking, embeddings
+│   ├── app/retrieval/          # FTS, cosine search, RRF, evidence assembly
 │   ├── app/storage.py          # Original uploaded files
 │   └── app/migrate.py          # Explicit migration runner
 └── frontend/                   # React, JavaScript, Vite, Tailwind CSS
 ```
 
-Later milestones will add retrieval, agent, and evaluation code. Those packages are created when their milestone starts.
+Later milestones will add agent and evaluation code. Those packages are created when their milestone starts.
 
 ## Setup
 
@@ -42,9 +43,9 @@ cp .env.example .env
 docker compose up -d
 ```
 
-`.env` is gitignored. The API can boot without an OpenAI key. Document upload requires `OPENAI_API_KEY` and `EMBEDDING_MODEL`.
+`.env` is gitignored. The API can boot without an OpenAI key. Document upload and retrieval require `OPENAI_API_KEY` and `EMBEDDING_MODEL`.
 
-Apply the database schema. The API does not migrate on boot, and startup recovery expects migrations `001` and `002`:
+Apply the database schema. The API does not migrate on boot, and startup recovery expects migrations `001`, `002`, and `003`:
 
 ```bash
 cd backend
@@ -70,7 +71,7 @@ Then open [http://localhost:5173](http://localhost:5173). The Vite dev server pr
 
 ## Architecture
 
-M2 keeps the approved persistence model:
+M3 keeps the approved persistence model:
 
 - PostgreSQL 17 with pgvector is the only database and vector store.
 - Access is synchronous through psycopg3. There is no ORM and no Alembic.
@@ -86,6 +87,13 @@ On startup the API opens the database pool and fails every leftover `pending` do
 
 Document deletion removes the collection-scoped database record first, then the stored original. A database failure leaves both the record and the file in place. A missing original file is treated as already deleted. If the file delete fails after the database delete, the live document is already gone and an orphan file may remain.
 
+Hybrid retrieval is a library service, `retrieve_evidence()`, and is not exposed as an HTTP route in this milestone. It searches only `ready` documents in the requested collection:
+
+- Full-text search uses the `simple` configuration, `plainto_tsquery`, and the generated `chunks.search_vector` column.
+- Vector search uses exact cosine distance over existing `vector(1536)` embeddings. There is no HNSW or IVFFlat index.
+- Reciprocal Rank Fusion combines the two candidate lists with `k=60`, deduplicates by chunk ID, and breaks remaining ties by chunk ID.
+- Each hit includes chunk text plus filename, heading path, page number, section kind, and OpenAPI citation fields.
+
 ## Supported formats
 
 | Extension | Content | Notes |
@@ -100,7 +108,7 @@ YAML and JSON uploads must be OpenAPI documents. Local `$ref` values are resolve
 
 ## Configuration
 
-Copy `.env.example` to `.env`. Important M2 settings:
+Copy `.env.example` to `.env`. Important M3 settings:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -114,19 +122,23 @@ Copy `.env.example` to `.env`. Important M2 settings:
 | `YAML_MAX_NODES` | `20000` | YAML/JSON node bound. |
 | `YAML_MAX_EXPANDED_VISITS` | `50000` | YAML/JSON expansion bound. |
 | `PENDING_HEARTBEAT_TIMEOUT_SECONDS` | `900` | Runtime recovery silence timeout. |
-| `OPENAI_API_KEY` | empty | Required for upload. |
-| `EMBEDDING_MODEL` | empty | Set to `text-embedding-3-small` for ingestion. |
+| `OPENAI_API_KEY` | empty | Required for upload and retrieval. |
+| `EMBEDDING_MODEL` | empty | Set to `text-embedding-3-small` for ingestion and retrieval. |
 | `EMBEDDING_TIMEOUT_SECONDS` | `30` | Embedding request timeout. |
 | `EMBEDDING_MAX_RETRIES` | `3` | Retry count. `0` is allowed. |
 | `EMBEDDING_BATCH_SIZE` | `64` | Embedding batch size. |
-| `EMBEDDING_DIMENSIONS` | `1536` | Must match the `vector(1536)` schema. |
+| `EMBEDDING_DIMENSIONS` | `1536` | Must match the `vector(1536)` schema. Retrieval rejects any other value. |
+| `RETRIEVAL_FTS_CANDIDATE_LIMIT` | `40` | Full-text candidates considered before fusion. |
+| `RETRIEVAL_VECTOR_CANDIDATE_LIMIT` | `40` | Cosine candidates considered before fusion. |
+| `RETRIEVAL_RESULT_LIMIT` | `8` | Maximum evidence chunks returned after fusion. |
+| `RETRIEVAL_MAX_QUERY_CHARACTERS` | `2000` | Maximum query length after trimming. |
 
 ## HTTP API
 
 Public responses omit storage paths, checksums, heartbeat timestamps, secrets, and internal exception details.
 
 - `GET /api/health` — process liveness. Returns 200 when the API is up. Does not touch the database.
-- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable, the `vector` extension is installed, and migrations `001` and `002` are recorded; otherwise 503.
+- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable, the `vector` extension is installed, and migrations `001`, `002`, and `003` are recorded; otherwise 503.
 - `GET /api/collections/default` — default collection metadata.
 - `POST /api/collections/{collection_id}/documents` — multipart upload in field `file`. Returns 201 with the ready document.
 - `GET /api/collections/{collection_id}/documents` — document list without extracted text.
@@ -141,6 +153,17 @@ curl -sS http://127.0.0.1:8000/api/health
 curl -sS http://127.0.0.1:8000/api/ready
 curl -sS http://127.0.0.1:8000/api/collections/default
 ```
+
+Retrieval is called from Python, not from an HTTP route:
+
+```python
+from uuid import UUID
+from app.retrieval import retrieve_evidence
+
+evidence = retrieve_evidence(UUID("..."), "How do refresh tokens expire?")
+```
+
+Empty queries, punctuation-only queries, missing collections, and embedding failures raise typed errors. A collection with no matching ready chunks returns an empty list.
 
 ## Tests and lint
 
@@ -163,7 +186,7 @@ npm run build
 npm run lint
 ```
 
-## M2 acceptance gate
+## M3 acceptance gate
 
 Run this gate with Compose Postgres already up:
 
@@ -186,13 +209,15 @@ curl -sS http://127.0.0.1:8000/api/health
 curl -sS http://127.0.0.1:8000/api/ready
 ```
 
-The M2 gate requires migrations `001` and `002`, `/api/ready` with `schema: ok`, supported-format uploads through the HTTP API, and two consecutive integration runs against the same PostgreSQL volume.
+The M3 gate requires migrations `001`, `002`, and `003`, `/api/ready` with `schema: ok`, supported-format uploads through the HTTP API, collection-scoped hybrid retrieval through `retrieve_evidence()`, and two consecutive integration runs against the same PostgreSQL volume.
 
 If the `vector` extension is missing after a Compose change, reset the local volume with `docker compose down -v` and start Compose again. `infra/postgres/init.sql` runs only on an empty volume. Application tables are created by `uv run python -m app.migrate`, not by Compose init.
 
 ## Limitations
 
-- Retrieval, full-text search, HNSW indexes, reranking, chat, citations, and the LangGraph agent are not implemented.
+- Retrieval is library-only. There is no search, Ask, or chat HTTP API yet.
+- FastEmbed reranking, neighboring-chunk expansion, HNSW indexes, chat, answer generation, and the LangGraph agent are not implemented.
+- Full-text search indexes chunk content with the `simple` configuration. Identifier-token infrastructure is not included.
 - Ingestion is synchronous and uses an in-process active-document registry, so this milestone assumes a single API process.
 - PDF ingestion extracts the existing text layer only.
 - OpenAPI ingestion resolves local references only.
@@ -201,9 +226,9 @@ If the `vector` extension is missing after a Compose change, reset the local vol
 
 ## Architecture notes for later milestones
 
-These decisions are approved for later work and are not implemented in M2:
+These decisions are approved for later work and are not implemented in M3:
 
-- Hybrid retrieval will combine PostgreSQL full-text search, pgvector cosine search, Reciprocal Rank Fusion, FastEmbed reranking, and neighboring-chunk expansion.
+- Later retrieval work will add FastEmbed reranking and neighboring-chunk expansion on top of the M3 hybrid candidate list.
 - The agent will be one LangGraph `StateGraph` workflow: Analyze → Retrieve → Grade Evidence → Retrieval Decision → Generate → Verify → Finalize.
 - The Ask API will start as JSON. Server-sent events can be considered when live agent-trace updates are implemented.
 - Evaluation will use 20 development questions and 25 held-out test questions. The fixture corpus and questions need review before they become the evaluation dataset.

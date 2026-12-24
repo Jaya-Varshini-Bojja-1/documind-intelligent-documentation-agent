@@ -100,9 +100,9 @@ def check_database_ready() -> ReadyStatus:
                 if migrations_table is not None:
                     cursor.execute(
                         """
-                        SELECT COUNT(*) = 2
+                        SELECT COUNT(*) = 3
                         FROM schema_migrations
-                        WHERE version IN ('001', '002')
+                        WHERE version IN ('001', '002', '003')
                         """
                     )
                     schema_applied = cursor.fetchone()

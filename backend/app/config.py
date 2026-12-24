@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     embedding_max_retries: int = Field(default=3, ge=0)
     embedding_batch_size: int = Field(default=64, ge=1)
     embedding_dimensions: int = Field(default=1536, ge=1)
+    retrieval_fts_candidate_limit: int = Field(default=40, ge=1)
+    retrieval_vector_candidate_limit: int = Field(default=40, ge=1)
+    retrieval_result_limit: int = Field(default=8, ge=1)
+    retrieval_max_query_characters: int = Field(default=2000, ge=1)
 
     @field_validator("database_url")
     @classmethod
