@@ -1,0 +1,2 @@
+DocuMind stores original uploads on disk.
+Keep identifiers such as collection_id unchanged.

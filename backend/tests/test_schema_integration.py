@@ -13,6 +13,7 @@ from app.migrate import (
     DEFAULT_SQL_DIR,
     MigrationError,
     apply_migrations,
+    checksum_file,
 )
 from psycopg.errors import (
     CheckViolation,
@@ -55,6 +56,14 @@ def test_migrator_creates_schema_and_is_repeatable(temp_database: str) -> None:
             """
         ).fetchone()
         assert row == ("001", "001_persistence_foundation.sql")
+        row_002 = connection.execute(
+            """
+            SELECT version, filename
+            FROM schema_migrations
+            WHERE version = '002'
+            """
+        ).fetchone()
+        assert row_002 == ("002", "002_ingestion_metadata.sql")
         default_row = connection.execute(
             "SELECT slug, name, is_default FROM collections WHERE is_default = true"
         ).fetchone()
@@ -63,7 +72,14 @@ def test_migrator_creates_schema_and_is_repeatable(temp_database: str) -> None:
     apply_migrations(database_url=temp_database)
     with psycopg.connect(temp_database, autocommit=True) as connection:
         count = connection.execute("SELECT count(*) FROM schema_migrations").fetchone()
-        assert count == (1,)
+        assert count == (2,)
+        versions = [
+            row[0]
+            for row in connection.execute(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        ]
+        assert versions == ["001", "002"]
 
 
 def test_failed_migration_rolls_back_and_releases_lock(
@@ -73,7 +89,7 @@ def test_failed_migration_rolls_back_and_releases_lock(
     shutil.copytree(DEFAULT_SQL_DIR, sql_dir)
     apply_migrations(sql_dir=sql_dir, database_url=temp_database)
 
-    (sql_dir / "002_broken.sql").write_text(
+    (sql_dir / "003_broken.sql").write_text(
         "SELECT 1 FROM missing_table;\n", encoding="utf-8"
     )
     with pytest.raises(MigrationError, match="Failed to apply migration"):
@@ -86,14 +102,14 @@ def test_failed_migration_rolls_back_and_releases_lock(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001"]
+        assert versions == ["001", "002"]
         locked = connection.execute(
             "SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK_KEY,)
         ).fetchone()
         assert locked == (True,)
         connection.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK_KEY,))
 
-    (sql_dir / "002_broken.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sql_dir / "003_broken.sql").write_text("SELECT 1;\n", encoding="utf-8")
     apply_migrations(sql_dir=sql_dir, database_url=temp_database)
     with psycopg.connect(temp_database, autocommit=True) as connection:
         versions = [
@@ -102,7 +118,7 @@ def test_failed_migration_rolls_back_and_releases_lock(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001", "002"]
+        assert versions == ["001", "002", "003"]
 
 
 def test_failed_first_migration_leaves_no_application_schema(
@@ -143,7 +159,7 @@ def test_checksum_mismatch_fails_closed(temp_database: str, tmp_path: Path) -> N
     target.write_text(
         target.read_text(encoding="utf-8") + "\n-- mutated\n", encoding="utf-8"
     )
-    (sql_dir / "002_later.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sql_dir / "003_later.sql").write_text("SELECT 1;\n", encoding="utf-8")
 
     with pytest.raises(MigrationError, match="Checksum mismatch"):
         apply_migrations(sql_dir=sql_dir, database_url=temp_database)
@@ -159,7 +175,7 @@ def test_checksum_mismatch_fails_closed(temp_database: str, tmp_path: Path) -> N
             ).fetchall()
         ]
         assert current == original
-        assert versions == ["001"]
+        assert versions == ["001", "002"]
 
 
 def test_recorded_filename_version_mismatch_fails_closed(temp_database: str) -> None:
@@ -435,6 +451,203 @@ def test_ready_requires_schema(
 ) -> None:
     with psycopg.connect(temp_database, autocommit=True) as connection:
         connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
+
+    class _Settings:
+        database_url = temp_database
+
+    monkeypatch.setattr("app.db.get_settings", lambda: _Settings())
+    status = check_database_ready()
+    assert status["postgres"] == "ok"
+    assert status["pgvector"] == "ok"
+    assert status["schema"] == "unavailable"
+    assert status["ready"] is False
+
+    apply_migrations(database_url=temp_database)
+    status = check_database_ready()
+    assert status == {
+        "ready": True,
+        "postgres": "ok",
+        "pgvector": "ok",
+        "schema": "ok",
+    }
+
+
+def test_migration_001_remains_unchanged(temp_database: str) -> None:
+    apply_migrations(database_url=temp_database)
+    recorded = None
+    with psycopg.connect(temp_database, autocommit=True) as connection:
+        recorded = connection.execute(
+            """
+            SELECT filename, checksum_sha256
+            FROM schema_migrations
+            WHERE version = '001'
+            """
+        ).fetchone()
+    assert recorded == (
+        "001_persistence_foundation.sql",
+        checksum_file(DEFAULT_SQL_DIR / "001_persistence_foundation.sql"),
+    )
+
+
+def test_migration_002_columns_and_checksum_index(
+    db_conn: psycopg.Connection, unique_slug: str
+) -> None:
+    document_columns = {
+        row[0]: row[1]
+        for row in db_conn.execute(
+            """
+            SELECT column_name, data_type
+            FROM information_schema.columns
+            WHERE table_name = 'documents'
+              AND column_name IN ('extracted_text', 'ingestion_heartbeat_at')
+            """
+        ).fetchall()
+    }
+    assert document_columns == {
+        "extracted_text": "text",
+        "ingestion_heartbeat_at": "timestamp with time zone",
+    }
+
+    chunk_columns = {
+        row[0]: row[1]
+        for row in db_conn.execute(
+            """
+            SELECT column_name, data_type
+            FROM information_schema.columns
+            WHERE table_name = 'chunks'
+              AND column_name IN (
+                  'heading_path',
+                  'page_number',
+                  'section_kind',
+                  'openapi_method',
+                  'openapi_path',
+                  'openapi_operation_id'
+              )
+            """
+        ).fetchall()
+    }
+    assert chunk_columns == {
+        "heading_path": "text",
+        "page_number": "integer",
+        "section_kind": "text",
+        "openapi_method": "text",
+        "openapi_path": "text",
+        "openapi_operation_id": "text",
+    }
+
+    index_def = db_conn.execute(
+        """
+        SELECT indexdef
+        FROM pg_indexes
+        WHERE indexname = 'documents_collection_checksum_uidx'
+        """
+    ).fetchone()
+    assert index_def is not None
+    definition = index_def[0]
+    assert "UNIQUE INDEX" in definition
+    assert "collection_id" in definition
+    assert "checksum_sha256" in definition
+    assert "pending" in definition
+    assert "ready" in definition
+
+    default_id = db_conn.execute(
+        "SELECT id FROM collections WHERE is_default = true"
+    ).fetchone()[0]
+    other_id = db_conn.execute(
+        """
+        INSERT INTO collections (slug, name, is_default)
+        VALUES (%s, 'Checksum Isolation', false)
+        RETURNING id
+        """,
+        (unique_slug,),
+    ).fetchone()[0]
+
+    db_conn.execute(
+        """
+        INSERT INTO documents (
+            collection_id, filename, checksum_sha256, status
+        )
+        VALUES (%s, 'one.txt', 'abc123', 'pending')
+        """,
+        (default_id,),
+    )
+    with pytest.raises(UniqueViolation):
+        db_conn.execute(
+            """
+            INSERT INTO documents (
+                collection_id, filename, checksum_sha256, status
+            )
+            VALUES (%s, 'two.txt', 'abc123', 'ready')
+            """,
+            (default_id,),
+        )
+
+    db_conn.execute(
+        """
+        INSERT INTO documents (
+            collection_id, filename, checksum_sha256, status
+        )
+        VALUES (%s, 'failed.txt', 'abc123', 'failed')
+        """,
+        (default_id,),
+    )
+    db_conn.execute(
+        """
+        INSERT INTO documents (
+            collection_id, filename, checksum_sha256, status
+        )
+        VALUES (%s, 'other.txt', 'abc123', 'ready')
+        """,
+        (other_id,),
+    )
+    db_conn.execute(
+        """
+        INSERT INTO documents (collection_id, filename, status)
+        VALUES (%s, 'null-a.txt', 'ready'), (%s, 'null-b.txt', 'ready')
+        """,
+        (default_id, default_id),
+    )
+
+    document_id = db_conn.execute(
+        """
+        INSERT INTO documents (collection_id, filename, status)
+        VALUES (%s, 'meta.txt', 'ready')
+        RETURNING id
+        """,
+        (default_id,),
+    ).fetchone()[0]
+    with pytest.raises(CheckViolation):
+        db_conn.execute(
+            """
+            INSERT INTO chunks (
+                collection_id, document_id, ordinal, content, page_number
+            )
+            VALUES (%s, %s, 0, 'bad-page', 0)
+            """,
+            (default_id, document_id),
+        )
+    with pytest.raises(CheckViolation):
+        db_conn.execute(
+            """
+            INSERT INTO chunks (
+                collection_id, document_id, ordinal, content, section_kind
+            )
+            VALUES (%s, %s, 1, 'bad-kind', 'unknown')
+            """,
+            (default_id, document_id),
+        )
+
+
+def test_ready_requires_migration_002(
+    temp_database: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sql_dir = tmp_path / "sql"
+    sql_dir.mkdir()
+    shutil.copy(
+        DEFAULT_SQL_DIR / "001_persistence_foundation.sql",
+        sql_dir / "001_persistence_foundation.sql",
+    )
+    apply_migrations(sql_dir=sql_dir, database_url=temp_database)
 
     class _Settings:
         database_url = temp_database

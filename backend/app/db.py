@@ -99,7 +99,11 @@ def check_database_ready() -> ReadyStatus:
                 schema_applied = None
                 if migrations_table is not None:
                     cursor.execute(
-                        "SELECT 1 FROM schema_migrations WHERE version = '001'"
+                        """
+                        SELECT COUNT(*) = 2
+                        FROM schema_migrations
+                        WHERE version IN ('001', '002')
+                        """
                     )
                     schema_applied = cursor.fetchone()
     except Exception:
@@ -107,7 +111,7 @@ def check_database_ready() -> ReadyStatus:
 
     postgres = "ok"
     pgvector = "ok" if extension is not None else "unavailable"
-    schema = "ok" if schema_applied is not None else "unavailable"
+    schema = "ok" if schema_applied is not None and schema_applied[0] else "unavailable"
     return {
         "ready": pgvector == "ok" and schema == "ok",
         "postgres": postgres,

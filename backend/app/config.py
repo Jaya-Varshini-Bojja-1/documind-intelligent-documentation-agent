@@ -5,6 +5,7 @@ from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_UPLOAD_DIR = REPO_ROOT / "uploads"
 
 
 class Settings(BaseSettings):
@@ -25,6 +26,19 @@ class Settings(BaseSettings):
     llm_fast_model: str = ""
     llm_answer_model: str = ""
     llm_judge_model: str = ""
+    upload_dir: Path = DEFAULT_UPLOAD_DIR
+    max_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    max_pdf_pages: int = Field(default=200, ge=1)
+    max_extracted_characters: int = Field(default=1_000_000, ge=1)
+    yaml_max_aliases: int = Field(default=50, ge=1)
+    yaml_max_depth: int = Field(default=40, ge=1)
+    yaml_max_nodes: int = Field(default=20_000, ge=1)
+    yaml_max_expanded_visits: int = Field(default=50_000, ge=1)
+    pending_heartbeat_timeout_seconds: int = Field(default=15 * 60, ge=1)
+    embedding_timeout_seconds: float = Field(default=30.0, gt=0)
+    embedding_max_retries: int = Field(default=3, ge=0)
+    embedding_batch_size: int = Field(default=64, ge=1)
+    embedding_dimensions: int = Field(default=1536, ge=1)
 
     @field_validator("database_url")
     @classmethod
@@ -50,6 +64,21 @@ class Settings(BaseSettings):
         if value < min_size:
             raise ValueError("DB_POOL_MAX_SIZE must be >= DB_POOL_MIN_SIZE")
         return value
+
+    @field_validator("upload_dir")
+    @classmethod
+    def validate_upload_dir(cls, value: Path) -> Path:
+        path = Path(value)
+        if not str(path).strip():
+            raise ValueError("UPLOAD_DIR is required")
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        return path.resolve()
+
+    @field_validator("openai_api_key", "embedding_model")
+    @classmethod
+    def normalize_optional_secret(cls, value: str) -> str:
+        return value.strip()
 
     @property
     def cors_origins(self) -> list[str]:
