@@ -43,6 +43,13 @@ class Settings(BaseSettings):
     retrieval_vector_candidate_limit: int = Field(default=40, ge=1)
     retrieval_result_limit: int = Field(default=8, ge=1)
     retrieval_max_query_characters: int = Field(default=2000, ge=1)
+    llm_timeout_seconds: float = Field(default=30.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0)
+    ask_max_question_characters: int = Field(default=2000, ge=1)
+    agent_max_retrieval_attempts: int = Field(default=2, ge=1, le=3)
+    agent_max_repair_attempts: int = Field(default=1, ge=0, le=1)
+    agent_graph_recursion_limit: int = Field(default=16, ge=1)
+    agent_max_evidence_characters: int = Field(default=12_000, ge=1)
 
     @field_validator("database_url")
     @classmethod
@@ -79,7 +86,13 @@ class Settings(BaseSettings):
             path = REPO_ROOT / path
         return path.resolve()
 
-    @field_validator("openai_api_key", "embedding_model")
+    @field_validator(
+        "openai_api_key",
+        "embedding_model",
+        "llm_fast_model",
+        "llm_answer_model",
+        "llm_judge_model",
+    )
     @classmethod
     def normalize_optional_secret(cls, value: str) -> str:
         return value.strip()

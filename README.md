@@ -2,7 +2,7 @@
 
 DocuMind is a production-minded, evidence-grounded RAG application. Users will upload technical documentation and ask questions that are answered from retrieved source passages, with claim-level citations and verification.
 
-**Current status: Milestone 3 — hybrid retrieval.** This milestone adds collection-scoped PostgreSQL full-text search, exact pgvector cosine retrieval, Reciprocal Rank Fusion, and evidence chunks with citation metadata. The LangGraph agent, chat, answer generation, reranking, and evaluation are not implemented yet.
+**Current status: Milestone 4 — agentic retrieval and answer generation.** This milestone adds a bounded LangGraph Ask workflow that retrieves M3 evidence, grades it, generates cited claims, verifies those claims, and returns a structured answer. FastEmbed reranking, neighboring-chunk expansion, SSE, frontend chat, and evaluation are not implemented yet.
 
 ## Prerequisites
 
@@ -27,12 +27,14 @@ PostgreSQL with pgvector runs through Docker Compose. A native PostgreSQL instal
 │   ├── sql/                    # Numbered SQL migrations
 │   ├── app/ingest/             # Validation, extraction, chunking, embeddings
 │   ├── app/retrieval/          # FTS, cosine search, RRF, evidence assembly
+│   ├── app/llm/                # Structured-output Responses API client
+│   ├── app/agent/              # LangGraph Ask workflow
 │   ├── app/storage.py          # Original uploaded files
 │   └── app/migrate.py          # Explicit migration runner
 └── frontend/                   # React, JavaScript, Vite, Tailwind CSS
 ```
 
-Later milestones will add agent and evaluation code. Those packages are created when their milestone starts.
+Later milestones will add evaluation code. That package is created when its milestone starts.
 
 ## Setup
 
@@ -43,7 +45,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-`.env` is gitignored. The API can boot without an OpenAI key. Document upload and retrieval require `OPENAI_API_KEY` and `EMBEDDING_MODEL`.
+`.env` is gitignored. The API can boot without an OpenAI key. Document upload and retrieval require `OPENAI_API_KEY` and `EMBEDDING_MODEL`. Ask also requires `LLM_FAST_MODEL`, `LLM_ANSWER_MODEL`, and `LLM_JUDGE_MODEL`.
 
 Apply the database schema. The API does not migrate on boot, and startup recovery expects migrations `001`, `002`, and `003`:
 
@@ -87,12 +89,14 @@ On startup the API opens the database pool and fails every leftover `pending` do
 
 Document deletion removes the collection-scoped database record first, then the stored original. A database failure leaves both the record and the file in place. A missing original file is treated as already deleted. If the file delete fails after the database delete, the live document is already gone and an orphan file may remain.
 
-Hybrid retrieval is a library service, `retrieve_evidence()`, and is not exposed as an HTTP route in this milestone. It searches only `ready` documents in the requested collection:
+Hybrid retrieval is a library service, `retrieve_evidence()`, and is not exposed as its own HTTP route. Ask calls it internally. It searches only `ready` documents in the requested collection:
 
 - Full-text search uses the `simple` configuration, `plainto_tsquery`, and the generated `chunks.search_vector` column.
 - Vector search uses exact cosine distance over existing `vector(1536)` embeddings. There is no HNSW or IVFFlat index.
 - Reciprocal Rank Fusion combines the two candidate lists with `k=60`, deduplicates by chunk ID, and breaks remaining ties by chunk ID.
 - Each hit includes chunk text plus filename, heading path, page number, section kind, and OpenAPI citation fields.
+
+Ask uses one compiled LangGraph `StateGraph`: Analyze → Retrieve → Grade Evidence → Retrieval Decision → Generate → Verify → Finalize. The public answer is assembled only from verified claims. Citations must refer to evidence actually supplied to Generate. If the first retrieval returns no evidence, Grade skips the LLM and the workflow abstains without a second retrieval. One Grade-backed retrieval retry and one answer-repair attempt are allowed.
 
 ## Supported formats
 
@@ -108,7 +112,7 @@ YAML and JSON uploads must be OpenAPI documents. Local `$ref` values are resolve
 
 ## Configuration
 
-Copy `.env.example` to `.env`. Important M3 settings:
+Copy `.env.example` to `.env`. Important settings:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -132,6 +136,16 @@ Copy `.env.example` to `.env`. Important M3 settings:
 | `RETRIEVAL_VECTOR_CANDIDATE_LIMIT` | `40` | Cosine candidates considered before fusion. |
 | `RETRIEVAL_RESULT_LIMIT` | `8` | Maximum evidence chunks returned after fusion. |
 | `RETRIEVAL_MAX_QUERY_CHARACTERS` | `2000` | Maximum query length after trimming. |
+| `LLM_FAST_MODEL` | empty | Analyze model ID. Required for Ask. |
+| `LLM_ANSWER_MODEL` | empty | Generate/repair model ID. Required for Ask. |
+| `LLM_JUDGE_MODEL` | empty | Grade and Verify model ID. Required for Ask. |
+| `LLM_TIMEOUT_SECONDS` | `30` | Timeout applied to every LLM provider call. |
+| `LLM_MAX_RETRIES` | `2` | Additional LLM retries after the first attempt. SDK retries are disabled. |
+| `ASK_MAX_QUESTION_CHARACTERS` | `2000` | Maximum Ask question length after trimming. |
+| `AGENT_MAX_RETRIEVAL_ATTEMPTS` | `2` | Maximum retrieval attempts, including the first search. |
+| `AGENT_MAX_REPAIR_ATTEMPTS` | `1` | Maximum answer-repair attempts. |
+| `AGENT_GRAPH_RECURSION_LIMIT` | `16` | LangGraph recursion bound. |
+| `AGENT_MAX_EVIDENCE_CHARACTERS` | `12000` | Whole-chunk prompt packing budget. |
 
 ## HTTP API
 
@@ -145,6 +159,7 @@ Public responses omit storage paths, checksums, heartbeat timestamps, secrets, a
 - `GET /api/collections/{collection_id}/documents/{document_id}` — document detail, including extracted text.
 - `GET /api/collections/{collection_id}/documents/{document_id}/status` — ingestion status.
 - `DELETE /api/collections/{collection_id}/documents/{document_id}` — delete the document and stored original. Returns 204.
+- `POST /api/collections/{collection_id}/ask` — ask a collection-scoped documentation question. JSON body: `{"question":"..."}`. Returns `answered`, `partial`, `clarification_required`, or `abstained`.
 
 Upload errors use safe status codes: 400 for invalid or unreadable documents, 409 for a pending or ready checksum duplicate in the same collection, 413 for oversized uploads, 415 for unsupported formats, 502 for embedding provider failures, and 503 when embeddings are not configured. Failed ingestions keep a `failed` document record and the original file.
 
@@ -154,7 +169,15 @@ curl -sS http://127.0.0.1:8000/api/ready
 curl -sS http://127.0.0.1:8000/api/collections/default
 ```
 
-Retrieval is called from Python, not from an HTTP route:
+Ask example:
+
+```bash
+curl -sS http://127.0.0.1:8000/api/collections/<collection_id>/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question":"How do refresh tokens expire?"}'
+```
+
+Retrieval remains available from Python:
 
 ```python
 from uuid import UUID
@@ -186,7 +209,7 @@ npm run build
 npm run lint
 ```
 
-## M3 acceptance gate
+## M4 acceptance gate
 
 Run this gate with Compose Postgres already up:
 
@@ -209,14 +232,16 @@ curl -sS http://127.0.0.1:8000/api/health
 curl -sS http://127.0.0.1:8000/api/ready
 ```
 
-The M3 gate requires migrations `001`, `002`, and `003`, `/api/ready` with `schema: ok`, supported-format uploads through the HTTP API, collection-scoped hybrid retrieval through `retrieve_evidence()`, and two consecutive integration runs against the same PostgreSQL volume.
+The M4 gate requires migrations `001`, `002`, and `003`, `/api/ready` with `schema: ok`, supported-format uploads through the HTTP API, collection-scoped hybrid retrieval through `retrieve_evidence()`, Ask through `POST /api/collections/{collection_id}/ask`, and two consecutive integration runs against the same PostgreSQL volume.
 
 If the `vector` extension is missing after a Compose change, reset the local volume with `docker compose down -v` and start Compose again. `infra/postgres/init.sql` runs only on an empty volume. Application tables are created by `uv run python -m app.migrate`, not by Compose init.
 
 ## Limitations
 
-- Retrieval is library-only. There is no search, Ask, or chat HTTP API yet.
-- FastEmbed reranking, neighboring-chunk expansion, HNSW indexes, chat, answer generation, and the LangGraph agent are not implemented.
+- Ask is a single-turn JSON API. There is no chat history, SSE, or frontend Ask UI yet.
+- FastEmbed reranking, neighboring-chunk expansion, HNSW indexes, and evaluation are not implemented.
+- LLM model IDs remain configurable and are empty in `.env.example` until they are approved.
+- If the first retrieval returns no evidence, Ask abstains and does not retry.
 - Full-text search indexes chunk content with the `simple` configuration. Identifier-token infrastructure is not included.
 - Ingestion is synchronous and uses an in-process active-document registry, so this milestone assumes a single API process.
 - PDF ingestion extracts the existing text layer only.
@@ -226,14 +251,13 @@ If the `vector` extension is missing after a Compose change, reset the local vol
 
 ## Architecture notes for later milestones
 
-These decisions are approved for later work and are not implemented in M3:
+These decisions are approved for later work and are not implemented in M4:
 
 - Later retrieval work will add FastEmbed reranking and neighboring-chunk expansion on top of the M3 hybrid candidate list.
-- The agent will be one LangGraph `StateGraph` workflow: Analyze → Retrieve → Grade Evidence → Retrieval Decision → Generate → Verify → Finalize.
-- The Ask API will start as JSON. Server-sent events can be considered when live agent-trace updates are implemented.
+- Server-sent events can be considered when live agent-trace updates are implemented.
 - Evaluation will use 20 development questions and 25 held-out test questions. The fixture corpus and questions need review before they become the evaluation dataset.
 
-The FastEmbed model and LLM model IDs remain deferred until the milestone that needs them.
+The FastEmbed model remains deferred. LLM model IDs stay configurable and are not hardcoded.
 
 ## Out of scope
 

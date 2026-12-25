@@ -49,6 +49,13 @@ def test_settings_accept_postgres_url(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.retrieval_vector_candidate_limit == 40
     assert settings.retrieval_result_limit == 8
     assert settings.retrieval_max_query_characters == 2000
+    assert settings.llm_timeout_seconds == 30.0
+    assert settings.llm_max_retries == 2
+    assert settings.ask_max_question_characters == 2000
+    assert settings.agent_max_retrieval_attempts == 2
+    assert settings.agent_max_repair_attempts == 1
+    assert settings.agent_graph_recursion_limit == 16
+    assert settings.agent_max_evidence_characters == 12_000
 
 
 def test_settings_reject_inverted_pool_sizes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,6 +130,13 @@ def test_settings_retrieval_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.retrieval_vector_candidate_limit == 40
     assert settings.retrieval_result_limit == 8
     assert settings.retrieval_max_query_characters == 2000
+    assert settings.llm_timeout_seconds == 30.0
+    assert settings.llm_max_retries == 2
+    assert settings.ask_max_question_characters == 2000
+    assert settings.agent_max_retrieval_attempts == 2
+    assert settings.agent_max_repair_attempts == 1
+    assert settings.agent_graph_recursion_limit == 16
+    assert settings.agent_max_evidence_characters == 12_000
 
 
 def test_settings_accept_custom_retrieval_limits(
@@ -159,6 +173,55 @@ def test_settings_accept_custom_retrieval_limits(
     ],
 )
 def test_settings_reject_invalid_retrieval_limits(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://documind:documind@127.0.0.1:5432/documind",
+    )
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_settings_accept_custom_agent_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://documind:documind@127.0.0.1:5432/documind",
+    )
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "12.5")
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+    monkeypatch.setenv("ASK_MAX_QUESTION_CHARACTERS", "500")
+    monkeypatch.setenv("AGENT_MAX_RETRIEVAL_ATTEMPTS", "3")
+    monkeypatch.setenv("AGENT_MAX_REPAIR_ATTEMPTS", "0")
+    monkeypatch.setenv("AGENT_GRAPH_RECURSION_LIMIT", "20")
+    monkeypatch.setenv("AGENT_MAX_EVIDENCE_CHARACTERS", "4000")
+    monkeypatch.setenv("LLM_FAST_MODEL", "  fast-model  ")
+    settings = Settings(_env_file=None)
+    assert settings.llm_timeout_seconds == 12.5
+    assert settings.llm_max_retries == 0
+    assert settings.ask_max_question_characters == 500
+    assert settings.agent_max_retrieval_attempts == 3
+    assert settings.agent_max_repair_attempts == 0
+    assert settings.agent_graph_recursion_limit == 20
+    assert settings.agent_max_evidence_characters == 4000
+    assert settings.llm_fast_model == "fast-model"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("LLM_TIMEOUT_SECONDS", "0"),
+        ("LLM_MAX_RETRIES", "-1"),
+        ("ASK_MAX_QUESTION_CHARACTERS", "0"),
+        ("AGENT_MAX_RETRIEVAL_ATTEMPTS", "0"),
+        ("AGENT_MAX_RETRIEVAL_ATTEMPTS", "4"),
+        ("AGENT_MAX_REPAIR_ATTEMPTS", "2"),
+        ("AGENT_GRAPH_RECURSION_LIMIT", "0"),
+        ("AGENT_MAX_EVIDENCE_CHARACTERS", "0"),
+    ],
+)
+def test_settings_reject_invalid_agent_limits(
     monkeypatch: pytest.MonkeyPatch, name: str, value: str
 ) -> None:
     monkeypatch.setenv(

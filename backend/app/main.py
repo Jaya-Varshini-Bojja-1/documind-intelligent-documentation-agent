@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.ask import router as ask_router
 from app.api.collections import router as collections_router
 from app.api.documents import router as documents_router
 from app.api.health import router as health_router
@@ -35,3 +36,4 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(collections_router)
 app.include_router(documents_router)
+app.include_router(ask_router)
