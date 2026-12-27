@@ -2,7 +2,7 @@
 
 DocuMind is a production-minded, evidence-grounded RAG application. Users will upload technical documentation and ask questions that are answered from retrieved source passages, with claim-level citations and verification.
 
-**Current status: Milestone 4 — agentic retrieval and answer generation.** This milestone adds a bounded LangGraph Ask workflow that retrieves M3 evidence, grades it, generates cited claims, verifies those claims, and returns a structured answer. FastEmbed reranking, neighboring-chunk expansion, SSE, frontend chat, and evaluation are not implemented yet.
+**Current status: Milestone 5 — evaluation framework.** This milestone adds a CLI evaluation harness that compares variants A–E on 20 development and 25 held-out questions. FastEmbed reranking, neighboring-chunk expansion, SSE, and frontend chat are not implemented yet.
 
 ## Prerequisites
 
@@ -29,12 +29,12 @@ PostgreSQL with pgvector runs through Docker Compose. A native PostgreSQL instal
 │   ├── app/retrieval/          # FTS, cosine search, RRF, evidence assembly
 │   ├── app/llm/                # Structured-output Responses API client
 │   ├── app/agent/              # LangGraph Ask workflow
+│   ├── app/evaluation/         # M5 evaluation framework
 │   ├── app/storage.py          # Original uploaded files
 │   └── app/migrate.py          # Explicit migration runner
+├── evaluation/                 # Synthetic corpus and 45-question dataset
 └── frontend/                   # React, JavaScript, Vite, Tailwind CSS
 ```
-
-Later milestones will add evaluation code. That package is created when its milestone starts.
 
 ## Setup
 
@@ -47,7 +47,7 @@ docker compose up -d
 
 `.env` is gitignored. The API can boot without an OpenAI key. Document upload and retrieval require `OPENAI_API_KEY` and `EMBEDDING_MODEL`. Ask also requires `LLM_FAST_MODEL`, `LLM_ANSWER_MODEL`, and `LLM_JUDGE_MODEL`.
 
-Apply the database schema. The API does not migrate on boot, and startup recovery expects migrations `001`, `002`, and `003`:
+Apply the database schema. The API does not migrate on boot, and startup recovery expects migrations `001`, `002`, `003`, and `004`:
 
 ```bash
 cd backend
@@ -152,7 +152,7 @@ Copy `.env.example` to `.env`. Important settings:
 Public responses omit storage paths, checksums, heartbeat timestamps, secrets, and internal exception details.
 
 - `GET /api/health` — process liveness. Returns 200 when the API is up. Does not touch the database.
-- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable, the `vector` extension is installed, and migrations `001`, `002`, and `003` are recorded; otherwise 503.
+- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable, the `vector` extension is installed, and migrations `001`, `002`, `003`, and `004` are recorded; otherwise 503.
 - `GET /api/collections/default` — default collection metadata.
 - `POST /api/collections/{collection_id}/documents` — multipart upload in field `file`. Returns 201 with the ready document.
 - `GET /api/collections/{collection_id}/documents` — document list without extracted text.
@@ -209,6 +209,27 @@ npm run build
 npm run lint
 ```
 
+## Evaluation
+
+Evaluation is CLI-only. It uses a dedicated `evaluation` collection and does not change the production Ask API.
+
+```bash
+cd backend
+uv run python -m app.evaluation validate-dataset
+uv run python -m app.evaluation ingest-corpus
+uv run python -m app.evaluation run --split dev --variants A,B,C,D,E
+uv run python -m app.evaluation report --run-id <run_id> --format json
+```
+
+Default runs use the 20 development questions. Held-out scoring is a separate explicit command and must not be used for tuning:
+
+```bash
+uv run python -m app.evaluation run --split test --confirm-held-out --variants A,B,C,D,E
+uv run python -m app.evaluation tune-check --split dev
+```
+
+`--judge-repeats` must be a positive integer. Each repeat is stored separately. When repeats are greater than 1, correctness and faithfulness use a majority vote; ties fail closed. Each question is bounded by `EVAL_QUESTION_TIMEOUT_SECONDS`. A timed-out question is recorded as `timeout` and later questions still run.
+
 ## M4 acceptance gate
 
 Run this gate with Compose Postgres already up:
@@ -232,14 +253,14 @@ curl -sS http://127.0.0.1:8000/api/health
 curl -sS http://127.0.0.1:8000/api/ready
 ```
 
-The M4 gate requires migrations `001`, `002`, and `003`, `/api/ready` with `schema: ok`, supported-format uploads through the HTTP API, collection-scoped hybrid retrieval through `retrieve_evidence()`, Ask through `POST /api/collections/{collection_id}/ask`, and two consecutive integration runs against the same PostgreSQL volume.
+The M4 gate requires migrations `001`, `002`, and `003`. M5 additionally requires migration `004`, `/api/ready` with `schema: ok`, supported-format uploads through the HTTP API, collection-scoped hybrid retrieval through `retrieve_evidence()`, Ask through `POST /api/collections/{collection_id}/ask`, and two consecutive integration runs against the same PostgreSQL volume.
 
 If the `vector` extension is missing after a Compose change, reset the local volume with `docker compose down -v` and start Compose again. `infra/postgres/init.sql` runs only on an empty volume. Application tables are created by `uv run python -m app.migrate`, not by Compose init.
 
 ## Limitations
 
 - Ask is a single-turn JSON API. There is no chat history, SSE, or frontend Ask UI yet.
-- FastEmbed reranking, neighboring-chunk expansion, HNSW indexes, and evaluation are not implemented.
+- FastEmbed reranking, neighboring-chunk expansion, and HNSW indexes are not implemented.
 - LLM model IDs remain configurable and are empty in `.env.example` until they are approved.
 - If the first retrieval returns no evidence, Ask abstains and does not retry.
 - Full-text search indexes chunk content with the `simple` configuration. Identifier-token infrastructure is not included.
@@ -255,7 +276,7 @@ These decisions are approved for later work and are not implemented in M4:
 
 - Later retrieval work will add FastEmbed reranking and neighboring-chunk expansion on top of the M3 hybrid candidate list.
 - Server-sent events can be considered when live agent-trace updates are implemented.
-- Evaluation will use 20 development questions and 25 held-out test questions. The fixture corpus and questions need review before they become the evaluation dataset.
+- Evaluation uses 20 development questions and 25 held-out test questions. Held-out results must not be used for tuning.
 
 The FastEmbed model remains deferred. LLM model IDs stay configurable and are not hardcoded.
 

@@ -66,6 +66,7 @@ class EmbeddingsClient:
         dimensions: int,
         client: _OpenAIClient | None = None,
         sleeper: Callable[[float], None] | None = None,
+        usage_recorder: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._api_key = api_key.strip()
         self._model = model.strip()
@@ -75,6 +76,7 @@ class EmbeddingsClient:
         self._dimensions = dimensions
         self._client = client
         self._sleeper = sleeper if sleeper is not None else time.sleep
+        self._usage_recorder = usage_recorder
 
     @classmethod
     def from_settings(
@@ -83,6 +85,7 @@ class EmbeddingsClient:
         *,
         client: _OpenAIClient | None = None,
         sleeper: Callable[[float], None] | None = None,
+        usage_recorder: Callable[[dict[str, Any]], None] | None = None,
     ) -> EmbeddingsClient:
         resolved = settings if settings is not None else get_settings()
         return cls(
@@ -94,6 +97,7 @@ class EmbeddingsClient:
             dimensions=resolved.embedding_dimensions,
             client=client,
             sleeper=sleeper,
+            usage_recorder=usage_recorder,
         )
 
     def embed_texts(self, texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
@@ -131,7 +135,12 @@ class EmbeddingsClient:
             )
 
     def _embed_batch(self, batch: Sequence[str]) -> list[tuple[float, ...]]:
+        started = time.perf_counter()
         response = self._create_with_retries(batch)
+        self._record_usage(
+            response=response,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
         return _validate_embedding_response(
             response,
             expected_count=len(batch),
@@ -183,6 +192,24 @@ class EmbeddingsClient:
         raise EmbeddingProviderError(
             "Embedding provider request failed"
         ) from last_error
+
+    def _record_usage(self, *, response: Any, latency_ms: int) -> None:
+        if self._usage_recorder is None:
+            return
+        usage = _field(response, "usage")
+        self._usage_recorder(
+            {
+                "kind": "embedding",
+                "model": self._model,
+                "schema_name": "embedding",
+                "input_tokens": _optional_token_count(
+                    usage, "prompt_tokens", "input_tokens", "total_tokens"
+                ),
+                "output_tokens": None,
+                "total_tokens": _optional_token_count(usage, "total_tokens"),
+                "latency_ms": latency_ms,
+            }
+        )
 
     def _get_client(self) -> _OpenAIClient:
         if self._client is None:
@@ -292,6 +319,19 @@ def _item_embedding(item: Any, *, dimensions: int) -> tuple[float, ...]:
             raise EmbeddingResponseError("Embedding values must be finite numbers")
         values.append(number)
     return tuple(values)
+
+
+def _optional_token_count(usage: Any, *names: str) -> int | None:
+    if usage is None:
+        return None
+    for name in names:
+        value = _field(usage, name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        if value < 0:
+            return None
+        return value
+    return None
 
 
 def _field(obj: Any, name: str) -> Any:

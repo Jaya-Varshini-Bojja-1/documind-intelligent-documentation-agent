@@ -1,0 +1,51 @@
+openapi: 3.0.3
+info:
+  title: Nimbus Control Plane API
+  version: 1.4.0
+  description: Deploy and inspect Nimbus services.
+servers:
+  - url: https://api.nimbus.example.test/v1
+paths:
+  /services:
+    get:
+      operationId: listServices
+      summary: List services
+      responses:
+        "200":
+          description: A list of services
+  /deployments:
+    post:
+      operationId: createDeployment
+      summary: Create a deployment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - service_id
+                - environment
+              properties:
+                service_id:
+                  type: string
+                environment:
+                  type: string
+      responses:
+        "201":
+          description: Deployment created
+  /deployments/{deployment_id}:
+    get:
+      operationId: getDeployment
+      summary: Get a deployment
+      parameters:
+        - name: deployment_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deployment detail
+        "404":
+          description: Deployment not found

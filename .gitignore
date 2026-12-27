@@ -31,3 +31,5 @@ htmlcov/
 coverage.xml
 # Local uploads (later milestones)
 uploads/
+# Evaluation run exports
+evaluation/runs/

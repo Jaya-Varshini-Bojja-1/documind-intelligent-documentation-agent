@@ -1,0 +1,17 @@
+{
+  "dataset_version": "m5-1",
+  "question_count": 45,
+  "dev_count": 20,
+  "test_count": 25,
+  "dataset_sha256": "e37924f1dd003695841cbec2659f437f3ea0ee043bb212f8639dcf5b8ab0cecf",
+  "corpus_sha256": "a03a27acf9495a2ffdf64e968954ef359cd183dc46e2ae82fdd3b8d97e87841f",
+  "corpus_files": [
+    "nimbus-authentication.md",
+    "nimbus-configuration.txt",
+    "nimbus-errors.md",
+    "nimbus-getting-started.md",
+    "nimbus-openapi.yaml",
+    "nimbus-operations.pdf",
+    "nimbus-rate-limits.md"
+  ]
+}

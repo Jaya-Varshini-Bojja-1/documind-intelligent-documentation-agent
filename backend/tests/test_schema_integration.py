@@ -80,14 +80,22 @@ def test_migrator_creates_schema_and_is_repeatable(temp_database: str) -> None:
     apply_migrations(database_url=temp_database)
     with psycopg.connect(temp_database, autocommit=True) as connection:
         count = connection.execute("SELECT count(*) FROM schema_migrations").fetchone()
-        assert count == (3,)
+        assert count == (4,)
         versions = [
             row[0]
             for row in connection.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001", "002", "003"]
+        assert versions == ["001", "002", "003", "004"]
+        row_004 = connection.execute(
+            """
+            SELECT version, filename
+            FROM schema_migrations
+            WHERE version = '004'
+            """
+        ).fetchone()
+        assert row_004 == ("004", "004_evaluation.sql")
 
 
 def test_failed_migration_rolls_back_and_releases_lock(
@@ -97,7 +105,7 @@ def test_failed_migration_rolls_back_and_releases_lock(
     shutil.copytree(DEFAULT_SQL_DIR, sql_dir)
     apply_migrations(sql_dir=sql_dir, database_url=temp_database)
 
-    (sql_dir / "004_broken.sql").write_text(
+    (sql_dir / "005_broken.sql").write_text(
         "SELECT 1 FROM missing_table;\n", encoding="utf-8"
     )
     with pytest.raises(MigrationError, match="Failed to apply migration"):
@@ -110,14 +118,14 @@ def test_failed_migration_rolls_back_and_releases_lock(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001", "002", "003"]
+        assert versions == ["001", "002", "003", "004"]
         locked = connection.execute(
             "SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK_KEY,)
         ).fetchone()
         assert locked == (True,)
         connection.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK_KEY,))
 
-    (sql_dir / "004_broken.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sql_dir / "005_broken.sql").write_text("SELECT 1;\n", encoding="utf-8")
     apply_migrations(sql_dir=sql_dir, database_url=temp_database)
     with psycopg.connect(temp_database, autocommit=True) as connection:
         versions = [
@@ -126,7 +134,7 @@ def test_failed_migration_rolls_back_and_releases_lock(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001", "002", "003", "004"]
+        assert versions == ["001", "002", "003", "004", "005"]
 
 
 def test_failed_first_migration_leaves_no_application_schema(
@@ -167,7 +175,7 @@ def test_checksum_mismatch_fails_closed(temp_database: str, tmp_path: Path) -> N
     target.write_text(
         target.read_text(encoding="utf-8") + "\n-- mutated\n", encoding="utf-8"
     )
-    (sql_dir / "004_later.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sql_dir / "005_later.sql").write_text("SELECT 1;\n", encoding="utf-8")
 
     with pytest.raises(MigrationError, match="Checksum mismatch"):
         apply_migrations(sql_dir=sql_dir, database_url=temp_database)
@@ -183,7 +191,7 @@ def test_checksum_mismatch_fails_closed(temp_database: str, tmp_path: Path) -> N
             ).fetchall()
         ]
         assert current == original
-        assert versions == ["001", "002", "003"]
+        assert versions == ["001", "002", "003", "004"]
 
 
 def test_recorded_filename_version_mismatch_fails_closed(temp_database: str) -> None:

@@ -1,0 +1,7 @@
+Nimbus configuration reference.
+
+LOG_LEVEL defaults to INFO.
+REQUEST_TIMEOUT_SECONDS defaults to 15.
+MAX_PAYLOAD_BYTES defaults to 1048576.
+FEATURE_CANARY is disabled by default.
+CONFIG_RELOAD_SIGNAL is SIGHUP.

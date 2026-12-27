@@ -14,7 +14,12 @@ from app.llm.errors import (
     LLMResponseError,
     LLMTimeoutError,
 )
-from openai import APITimeoutError, BadRequestError, InternalServerError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    BadRequestError,
+    InternalServerError,
+)
 
 API_KEY = "sk-test-secret-key"
 MODEL = "test-fast-model"
@@ -162,6 +167,23 @@ def test_non_retryable_4xx_is_not_retried() -> None:
     assert len(fake.responses.calls) == 1
 
 
+def test_connection_error_is_wrapped_as_provider_error() -> None:
+    def handler(_kwargs: dict[str, Any]) -> SimpleNamespace:
+        raise APIConnectionError(
+            request=httpx.Request("POST", "https://api.openai.com/v1/responses")
+        )
+
+    client, fake = _client(handler, max_retries=0)
+    with pytest.raises(LLMProviderError, match="LLM provider request failed"):
+        client.parse(
+            model=MODEL,
+            schema=QueryAnalysis,
+            instructions="analyze",
+            input_text="Question",
+        )
+    assert len(fake.responses.calls) == 1
+
+
 def test_retryable_5xx_is_retried_until_exhausted() -> None:
     def handler(_kwargs: dict[str, Any]) -> SimpleNamespace:
         raise _status_error(InternalServerError, 500)
@@ -254,6 +276,35 @@ def test_claim_requires_citation_ids() -> None:
 
     with pytest.raises(ValidationError):
         GeneratedClaim(claim_id="K1", text="Tokens expire.", citation_ids=[])
+
+
+def test_parse_records_usage_only_when_recorder_is_provided() -> None:
+    recorded: list[dict[str, Any]] = []
+
+    def handler(_kwargs: dict[str, Any]) -> SimpleNamespace:
+        return SimpleNamespace(
+            output_parsed=_analysis(),
+            usage=SimpleNamespace(input_tokens=11, output_tokens=7, total_tokens=18),
+        )
+
+    client, _fake = _client(handler, usage_recorder=recorded.append)
+    result = client.parse(
+        model=MODEL,
+        schema=QueryAnalysis,
+        instructions="analyze",
+        input_text="Question",
+    )
+    assert result.rewritten_query == "refresh tokens expire"
+    assert recorded[0]["input_tokens"] == 11
+    assert recorded[0]["output_tokens"] == 7
+
+    silent, _fake = _client(handler)
+    silent.parse(
+        model=MODEL,
+        schema=QueryAnalysis,
+        instructions="analyze",
+        input_text="Question",
+    )
 
 
 def test_from_settings_disables_sdk_retries(monkeypatch: pytest.MonkeyPatch) -> None:

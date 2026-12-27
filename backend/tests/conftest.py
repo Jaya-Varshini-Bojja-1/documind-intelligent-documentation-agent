@@ -27,6 +27,11 @@ def database_url_for(db_name: str) -> str:
 
 
 def cleanup_test_rows(connection: psycopg.Connection) -> None:
+    connection.execute("DELETE FROM eval_run_judgements")
+    connection.execute("DELETE FROM eval_run_metrics")
+    connection.execute("DELETE FROM eval_run_items")
+    connection.execute("DELETE FROM eval_runs")
+    connection.execute("DELETE FROM eval_locator_resolutions")
     connection.execute("DELETE FROM documents")
     connection.execute("DELETE FROM collections WHERE is_default = false")
     connection.execute(

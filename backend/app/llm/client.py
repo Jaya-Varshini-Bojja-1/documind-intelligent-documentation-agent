@@ -49,12 +49,14 @@ class LLMClient:
         max_retries: int,
         client: _OpenAIClient | None = None,
         sleeper: Callable[[float], None] | None = None,
+        usage_recorder: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._api_key = api_key.strip()
         self._timeout_seconds = timeout_seconds
         self._max_retries = max_retries
         self._client = client
         self._sleeper = sleeper if sleeper is not None else time.sleep
+        self._usage_recorder = usage_recorder
 
     @classmethod
     def from_settings(
@@ -63,6 +65,7 @@ class LLMClient:
         *,
         client: _OpenAIClient | None = None,
         sleeper: Callable[[float], None] | None = None,
+        usage_recorder: Callable[[dict[str, Any]], None] | None = None,
     ) -> LLMClient:
         resolved = settings if settings is not None else get_settings()
         return cls(
@@ -71,6 +74,7 @@ class LLMClient:
             max_retries=resolved.llm_max_retries,
             client=client,
             sleeper=sleeper,
+            usage_recorder=usage_recorder,
         )
 
     def parse[TModel: BaseModel](
@@ -90,6 +94,7 @@ class LLMClient:
 
         for attempt in range(1, max_attempts + 1):
             try:
+                started = time.perf_counter()
                 response = self._get_client().responses.parse(
                     model=resolved_model,
                     instructions=instructions,
@@ -97,7 +102,14 @@ class LLMClient:
                     text_format=schema,
                     timeout=self._timeout_seconds,
                 )
-                return _validate_parsed_response(response, schema)
+                parsed = _validate_parsed_response(response, schema)
+                self._record_usage(
+                    model=resolved_model,
+                    schema_name=schema.__name__,
+                    response=response,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                )
+                return parsed
             except LLMResponseError as exc:
                 last_error = exc
                 can_retry_structured = (
@@ -163,6 +175,33 @@ class LLMClient:
         if self._max_retries < 0:
             raise LLMConfigError("LLM_MAX_RETRIES must be at least 0")
 
+    def _record_usage(
+        self,
+        *,
+        model: str,
+        schema_name: str,
+        response: Any,
+        latency_ms: int,
+    ) -> None:
+        if self._usage_recorder is None:
+            return
+        usage = _field(response, "usage")
+        self._usage_recorder(
+            {
+                "kind": "llm",
+                "model": model,
+                "schema_name": schema_name,
+                "input_tokens": _optional_token_count(
+                    usage, "input_tokens", "prompt_tokens"
+                ),
+                "output_tokens": _optional_token_count(
+                    usage, "output_tokens", "completion_tokens"
+                ),
+                "total_tokens": _optional_token_count(usage, "total_tokens"),
+                "latency_ms": latency_ms,
+            }
+        )
+
     def _get_client(self) -> _OpenAIClient:
         if self._client is None:
             self._client = OpenAI(
@@ -199,6 +238,19 @@ def _map_provider_error(exc: Exception) -> LLMTimeoutError | LLMProviderError:
     if isinstance(exc, APITimeoutError):
         return LLMTimeoutError("LLM provider request timed out")
     return LLMProviderError("LLM provider request failed")
+
+
+def _optional_token_count(usage: Any, *names: str) -> int | None:
+    if usage is None:
+        return None
+    for name in names:
+        value = _field(usage, name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        if value < 0:
+            return None
+        return value
+    return None
 
 
 def _field(obj: Any, name: str) -> Any:

@@ -50,6 +50,19 @@ class Settings(BaseSettings):
     agent_max_repair_attempts: int = Field(default=1, ge=0, le=1)
     agent_graph_recursion_limit: int = Field(default=16, ge=1)
     agent_max_evidence_characters: int = Field(default=12_000, ge=1)
+    eval_corpus_dir: Path = REPO_ROOT / "evaluation" / "corpus"
+    eval_dataset_path: Path = REPO_ROOT / "evaluation" / "dataset" / "questions.jsonl"
+    eval_manifest_path: Path = REPO_ROOT / "evaluation" / "dataset" / "manifest.json"
+    eval_runs_dir: Path = REPO_ROOT / "evaluation" / "runs"
+    eval_rerank_candidate_limit: int = Field(default=20, ge=1)
+    eval_question_timeout_seconds: float = Field(default=120.0, gt=0)
+    eval_price_embedding_input_per_million: float | None = None
+    eval_price_fast_input_per_million: float | None = None
+    eval_price_fast_output_per_million: float | None = None
+    eval_price_answer_input_per_million: float | None = None
+    eval_price_answer_output_per_million: float | None = None
+    eval_price_judge_input_per_million: float | None = None
+    eval_price_judge_output_per_million: float | None = None
 
     @field_validator("database_url")
     @classmethod
@@ -85,6 +98,39 @@ class Settings(BaseSettings):
         if not path.is_absolute():
             path = REPO_ROOT / path
         return path.resolve()
+
+    @field_validator(
+        "eval_corpus_dir",
+        "eval_dataset_path",
+        "eval_manifest_path",
+        "eval_runs_dir",
+    )
+    @classmethod
+    def validate_eval_path(cls, value: Path) -> Path:
+        path = Path(value)
+        if not str(path).strip():
+            raise ValueError("Evaluation paths must not be empty")
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        return path.resolve()
+
+    @field_validator(
+        "eval_price_embedding_input_per_million",
+        "eval_price_fast_input_per_million",
+        "eval_price_fast_output_per_million",
+        "eval_price_answer_input_per_million",
+        "eval_price_answer_output_per_million",
+        "eval_price_judge_input_per_million",
+        "eval_price_judge_output_per_million",
+        mode="before",
+    )
+    @classmethod
+    def empty_price_to_none(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator(
         "openai_api_key",
