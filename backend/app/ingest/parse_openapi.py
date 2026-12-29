@@ -164,7 +164,8 @@ def _schema_map(document: dict[str, Any]) -> dict[str, Any]:
 
 
 def _render_info(document: dict[str, Any], version: str) -> str:
-    info = document.get("info") if isinstance(document.get("info"), dict) else {}
+    raw_info = document.get("info")
+    info: dict[str, Any] = raw_info if isinstance(raw_info, dict) else {}
     lines = [f"OpenAPI {version}"]
     for key in ("title", "version", "description", "termsOfService"):
         if key in info and info[key] not in (None, ""):

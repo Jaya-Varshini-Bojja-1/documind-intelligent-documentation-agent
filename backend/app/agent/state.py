@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.agent.schemas import (
     AskResult,
@@ -61,3 +61,30 @@ class AskState(TypedDict, total=False):
     final: AskResult | None
     trace: list[TraceEvent]
     error_code: str | None
+
+
+def initial_state(collection_id: UUID, question: str) -> AskState:
+    """Return the starting state shared by every Ask graph."""
+    return {
+        "request_id": uuid4(),
+        "collection_id": collection_id,
+        "question": question,
+        "analysis": None,
+        "active_query": question,
+        "prior_queries": [],
+        "retrieval_attempts": 0,
+        "repair_attempts": 0,
+        "accumulated_evidence": [],
+        "grade_ran": False,
+        "grade_pack": None,
+        "generation_pack": None,
+        "grade": None,
+        "decision": None,
+        "draft": None,
+        "verification": None,
+        "verified_claims": [],
+        "verified_limitations": [],
+        "final": None,
+        "trace": [],
+        "error_code": None,
+    }

@@ -25,7 +25,7 @@ from psycopg.errors import (
 
 pytestmark = pytest.mark.integration
 
-VECTOR_1536 = "[" + ",".join(["0"] * 1536) + "]"
+VECTOR_384 = "[" + ",".join(["0"] * 384) + "]"
 VECTOR_2 = "[0,1]"
 
 
@@ -80,14 +80,14 @@ def test_migrator_creates_schema_and_is_repeatable(temp_database: str) -> None:
     apply_migrations(database_url=temp_database)
     with psycopg.connect(temp_database, autocommit=True) as connection:
         count = connection.execute("SELECT count(*) FROM schema_migrations").fetchone()
-        assert count == (4,)
+        assert count == (5,)
         versions = [
             row[0]
             for row in connection.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001", "002", "003", "004"]
+        assert versions == ["001", "002", "003", "004", "005"]
         row_004 = connection.execute(
             """
             SELECT version, filename
@@ -105,7 +105,7 @@ def test_failed_migration_rolls_back_and_releases_lock(
     shutil.copytree(DEFAULT_SQL_DIR, sql_dir)
     apply_migrations(sql_dir=sql_dir, database_url=temp_database)
 
-    (sql_dir / "005_broken.sql").write_text(
+    (sql_dir / "006_broken.sql").write_text(
         "SELECT 1 FROM missing_table;\n", encoding="utf-8"
     )
     with pytest.raises(MigrationError, match="Failed to apply migration"):
@@ -118,14 +118,14 @@ def test_failed_migration_rolls_back_and_releases_lock(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001", "002", "003", "004"]
+        assert versions == ["001", "002", "003", "004", "005"]
         locked = connection.execute(
             "SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK_KEY,)
         ).fetchone()
         assert locked == (True,)
         connection.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK_KEY,))
 
-    (sql_dir / "005_broken.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sql_dir / "006_broken.sql").write_text("SELECT 1;\n", encoding="utf-8")
     apply_migrations(sql_dir=sql_dir, database_url=temp_database)
     with psycopg.connect(temp_database, autocommit=True) as connection:
         versions = [
@@ -134,7 +134,7 @@ def test_failed_migration_rolls_back_and_releases_lock(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
         ]
-        assert versions == ["001", "002", "003", "004", "005"]
+        assert versions == ["001", "002", "003", "004", "005", "006"]
 
 
 def test_failed_first_migration_leaves_no_application_schema(
@@ -175,7 +175,7 @@ def test_checksum_mismatch_fails_closed(temp_database: str, tmp_path: Path) -> N
     target.write_text(
         target.read_text(encoding="utf-8") + "\n-- mutated\n", encoding="utf-8"
     )
-    (sql_dir / "005_later.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sql_dir / "006_later.sql").write_text("SELECT 1;\n", encoding="utf-8")
 
     with pytest.raises(MigrationError, match="Checksum mismatch"):
         apply_migrations(sql_dir=sql_dir, database_url=temp_database)
@@ -191,7 +191,7 @@ def test_checksum_mismatch_fails_closed(temp_database: str, tmp_path: Path) -> N
             ).fetchall()
         ]
         assert current == original
-        assert versions == ["001", "002", "003", "004"]
+        assert versions == ["001", "002", "003", "004", "005"]
 
 
 def test_recorded_filename_version_mismatch_fails_closed(temp_database: str) -> None:
@@ -230,7 +230,7 @@ def test_advisory_lock_serializes_migrators(temp_database: str) -> None:
     def run_migrate() -> None:
         try:
             apply_migrations(database_url=temp_database)
-        except BaseException as exc:  # noqa: BLE001
+        except BaseException as exc:
             errors.append(exc)
         finally:
             finished.set()
@@ -296,9 +296,9 @@ def test_schema_objects_and_vector_dimension(db_conn: psycopg.Connection) -> Non
         INSERT INTO chunks (collection_id, document_id, ordinal, content, embedding)
         VALUES (%s, %s, 0, 'ok', %s::vector)
         """,
-        (default_id, document_id, VECTOR_1536),
+        (default_id, document_id, VECTOR_384),
     )
-    with pytest.raises(DataException, match="expected 1536 dimensions, not 2"):
+    with pytest.raises(DataException, match="expected 384 dimensions, not 2"):
         db_conn.execute(
             """
             INSERT INTO chunks (collection_id, document_id, ordinal, content, embedding)

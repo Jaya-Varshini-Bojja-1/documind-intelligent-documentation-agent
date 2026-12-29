@@ -32,8 +32,8 @@ from app.storage import FileStorage
 
 pytestmark = pytest.mark.integration
 
-DIMENSIONS = 1536
-MODEL = "text-embedding-3-small"
+DIMENSIONS = 384
+MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 SAMPLE_MARKDOWN = b"# Auth\n\nTokens expire after 3600 seconds.\n"
 
 
@@ -47,7 +47,7 @@ class FakeEmbeddingsAPI:
         return self._handler(kwargs)
 
 
-class FakeOpenAI:
+class FakeEmbeddingBackend:
     def __init__(self, handler: Callable[[dict[str, Any]], Any]) -> None:
         self.embeddings = FakeEmbeddingsAPI(handler)
 
@@ -70,14 +70,12 @@ def _embeddings(
     handler: Callable[[dict[str, Any]], Any] | None = None,
 ) -> EmbeddingsClient:
     return EmbeddingsClient(
-        api_key="sk-test",
         model=MODEL,
-        timeout_seconds=5.0,
-        max_retries=0,
         batch_size=64,
         dimensions=DIMENSIONS,
-        client=FakeOpenAI(handler if handler is not None else _success_handler),
-        sleeper=lambda _delay: None,
+        client=FakeEmbeddingBackend(
+            handler if handler is not None else _success_handler
+        ),
     )
 
 

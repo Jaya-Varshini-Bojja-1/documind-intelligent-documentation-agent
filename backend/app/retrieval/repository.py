@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -11,9 +10,9 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
-from app.db import pooled_connection
+from app.db import read_connection, vector_literal
 
-REQUIRED_EMBEDDING_DIMENSIONS = 1536
+REQUIRED_EMBEDDING_DIMENSIONS = 384
 
 _CANDIDATE_COLUMNS = """
     chunks.id AS chunk_id,
@@ -49,21 +48,6 @@ class RetrievalCandidate:
     cosine_similarity: float | None = None
 
 
-@contextmanager
-def _read_connection(
-    connection: psycopg.Connection | None,
-) -> Iterator[psycopg.Connection]:
-    if connection is not None:
-        yield connection
-        return
-    with pooled_connection() as owned:
-        yield owned
-
-
-def _vector_literal(values: Sequence[float]) -> str:
-    return "[" + ",".join(str(value) for value in values) + "]"
-
-
 def _candidate_from_row(row: dict[str, Any]) -> RetrievalCandidate:
     fts_score = row.get("fts_score")
     cosine_similarity = row.get("cosine_similarity")
@@ -92,13 +76,12 @@ def query_has_lexemes(
     connection: psycopg.Connection | None = None,
 ) -> bool:
     """Return whether the simple-config query contains searchable lexemes."""
-    with _read_connection(connection) as conn:
-        with conn.cursor() as cursor:
-            cursor.execute(
-                "SELECT numnode(plainto_tsquery('simple', %s)) > 0",
-                (query,),
-            )
-            row = cursor.fetchone()
+    with read_connection(connection) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT numnode(plainto_tsquery('simple', %s)) > 0",
+            (query,),
+        )
+        row = cursor.fetchone()
     return bool(row and row[0])
 
 
@@ -110,7 +93,7 @@ def search_fts(
     connection: psycopg.Connection | None = None,
 ) -> list[RetrievalCandidate]:
     """Return ready, collection-scoped full-text candidates."""
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 f"""
@@ -146,9 +129,9 @@ def search_vector(
 ) -> list[RetrievalCandidate]:
     """Return ready, collection-scoped exact cosine candidates."""
     if len(embedding) != REQUIRED_EMBEDDING_DIMENSIONS:
-        raise ValueError("Query embedding must have 1536 dimensions")
-    vector = _vector_literal(embedding)
-    with _read_connection(connection) as conn:
+        raise ValueError("Query embedding must have 384 dimensions")
+    vector = vector_literal(embedding)
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 f"""

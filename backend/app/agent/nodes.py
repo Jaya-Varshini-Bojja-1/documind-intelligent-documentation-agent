@@ -32,16 +32,17 @@ from app.agent.routing import (
 from app.agent.runtime import AskRuntime
 from app.agent.schemas import (
     AskResult,
+    AskStatus,
     GeneratedClaim,
     LimitationStatement,
     PublicClaim,
     QueryAnalysis,
+    TraceStatus,
 )
-from app.agent.state import AskState
+from app.agent.state import AskState, PackedEvidence
 from app.agent.trace import append_event, build_trace
 from app.llm.errors import LLMConfigError, LLMResponseError, LLMTimeoutError
 from app.llm.prompts import pack_untrusted_evidence
-from app.repositories import NotFoundError, PersistenceError
 from app.retrieval.errors import RetrievalQueryError
 
 logger = logging.getLogger(__name__)
@@ -82,18 +83,13 @@ def retrieve_node(state: AskState, runtime: AskRuntime) -> dict[str, Any]:
     attempts = int(state.get("retrieval_attempts") or 0) + 1
     query_changed = bool(prior) and normalize_query(query) != normalize_query(prior[-1])
     chunks = []
-    status = "ok"
+    status: TraceStatus = "ok"
     error_code = None
     try:
         chunks = runtime.retrieve_evidence(state["collection_id"], query)
     except RetrievalQueryError:
         chunks = []
-        status = "ok"
         error_code = "retrieval_query"
-    except NotFoundError:
-        raise
-    except PersistenceError:
-        raise
     merged = merge_evidence(previous, chunks)
     prior.append(query)
     logger.info(
@@ -193,8 +189,9 @@ def retrieval_decision_node(state: AskState, runtime: AskRuntime) -> dict[str, A
             evidence=state.get("accumulated_evidence") or [],
         ),
     }
-    if decision.action == "retry" and state.get("grade") is not None:
-        suggested = state["grade"].suggested_query
+    grade = state.get("grade")
+    if decision.action == "retry" and grade is not None:
+        suggested = grade.suggested_query
         if suggested:
             updates["active_query"] = suggested.strip()
     return updates
@@ -205,6 +202,7 @@ def generate_node(state: AskState, runtime: AskRuntime) -> dict[str, Any]:
     grade = state.get("grade")
     grade_pack = state.get("grade_pack")
     usable = [] if grade is None else list(grade.usable_citation_ids)
+    pack: PackedEvidence
     if grade_pack is None:
         pack = {
             "operation": "generate",
@@ -303,7 +301,7 @@ def verify_node(state: AskState, runtime: AskRuntime) -> dict[str, Any]:
     judge_limits = {item.index: item for item in judge.limitation_results}
     for index, limitation in enumerate(draft.limitations):
         citations_ok = limitation_citations_valid(limitation, eligible)
-        judged = judge_limits.get(index)
+        limit_judged = judge_limits.get(index)
         if limitation.kind == "evidence_gap":
             normalized = normalize_limitation(limitation)
             if normalized is not None and limitation_is_publishable(
@@ -313,7 +311,9 @@ def verify_node(state: AskState, runtime: AskRuntime) -> dict[str, Any]:
             else:
                 forced_fail = True
             continue
-        supported = bool(judged and judged.supported and judged.citation_ids_valid)
+        supported = bool(
+            limit_judged and limit_judged.supported and limit_judged.citation_ids_valid
+        )
         if citations_ok and supported:
             verified_limitations.append(limitation)
         else:
@@ -470,15 +470,16 @@ def _assemble_result(state: AskState, analysis: QueryAnalysis | None) -> AskResu
     dropped = len(kept_claims) < len(draft_claims)
     omitted_usable = bool(generation_pack and generation_pack["omitted"])
     has_gap = any(item.kind == "evidence_gap" for item in kept_limitations)
+    verification = state.get("verification")
     partial = (
         grade is None
         or grade.overall != "sufficient"
         or dropped
         or omitted_usable
         or has_gap
-        or (state.get("verification") is not None and not state["verification"].passed)
+        or (verification is not None and not verification.passed)
     )
-    status = "partial" if partial else "answered"
+    status: AskStatus = "partial" if partial else "answered"
     return AskResult(
         request_id=request_id,
         collection_id=collection_id,

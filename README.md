@@ -27,7 +27,7 @@ PostgreSQL with pgvector runs through Docker Compose. A native PostgreSQL instal
 │   ├── sql/                    # Numbered SQL migrations
 │   ├── app/ingest/             # Validation, extraction, chunking, embeddings
 │   ├── app/retrieval/          # FTS, cosine search, RRF, evidence assembly
-│   ├── app/llm/                # Structured-output Responses API client
+│   ├── app/llm/                # Gemini structured-output client
 │   ├── app/agent/              # LangGraph Ask workflow
 │   ├── app/evaluation/         # M5 evaluation framework
 │   ├── app/storage.py          # Original uploaded files
@@ -45,9 +45,9 @@ cp .env.example .env
 docker compose up -d
 ```
 
-`.env` is gitignored. The API can boot without an OpenAI key. Document upload and retrieval require `OPENAI_API_KEY` and `EMBEDDING_MODEL`. Ask also requires `LLM_FAST_MODEL`, `LLM_ANSWER_MODEL`, and `LLM_JUDGE_MODEL`.
+`.env` is gitignored. The API boots without any key. Document upload and retrieval need only `EMBEDDING_MODEL`. Ask also requires `GEMINI_API_KEY`, `LLM_FAST_MODEL`, `LLM_ANSWER_MODEL`, and `LLM_JUDGE_MODEL`.
 
-Apply the database schema. The API does not migrate on boot, and startup recovery expects migrations `001`, `002`, `003`, and `004`:
+Apply the database schema. The API does not migrate on boot, and startup recovery expects migrations `001` through `005`. Migration `005` changes the vector size, so documents ingested before it must be uploaded again:
 
 ```bash
 cd backend
@@ -81,7 +81,7 @@ M3 keeps the approved persistence model:
 - Original uploads are stored on disk under `UPLOAD_DIR` using `{collection_id}/{document_id}/{original_filename}`.
 - Collection, document, extracted text, chunk, and embedding metadata live in PostgreSQL.
 - Every document and chunk is scoped by `collection_id`. The MVP uses one default collection.
-- Embeddings use OpenAI `text-embedding-3-small` with 1536 dimensions.
+- Embeddings run locally with `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions). The model reads at most 256 word pieces per chunk, so the rest of a longer chunk does not affect its vector.
 - Ingestion is synchronous: upload, validate, store, extract, chunk, embed, and persist in one request.
 - Chunking uses `cl100k_base` with a 500-token target, 80-token overlap, and an 800-token maximum.
 
@@ -92,7 +92,7 @@ Document deletion removes the collection-scoped database record first, then the 
 Hybrid retrieval is a library service, `retrieve_evidence()`, and is not exposed as its own HTTP route. Ask calls it internally. It searches only `ready` documents in the requested collection:
 
 - Full-text search uses the `simple` configuration, `plainto_tsquery`, and the generated `chunks.search_vector` column.
-- Vector search uses exact cosine distance over existing `vector(1536)` embeddings. There is no HNSW or IVFFlat index.
+- Vector search uses exact cosine distance over existing `vector(384)` embeddings. There is no HNSW or IVFFlat index.
 - Reciprocal Rank Fusion combines the two candidate lists with `k=60`, deduplicates by chunk ID, and breaks remaining ties by chunk ID.
 - Each hit includes chunk text plus filename, heading path, page number, section kind, and OpenAPI citation fields.
 
@@ -126,21 +126,19 @@ Copy `.env.example` to `.env`. Important settings:
 | `YAML_MAX_NODES` | `20000` | YAML/JSON node bound. |
 | `YAML_MAX_EXPANDED_VISITS` | `50000` | YAML/JSON expansion bound. |
 | `PENDING_HEARTBEAT_TIMEOUT_SECONDS` | `900` | Runtime recovery silence timeout. |
-| `OPENAI_API_KEY` | empty | Required for upload and retrieval. |
-| `EMBEDDING_MODEL` | empty | Set to `text-embedding-3-small` for ingestion and retrieval. |
-| `EMBEDDING_TIMEOUT_SECONDS` | `30` | Embedding request timeout. |
-| `EMBEDDING_MAX_RETRIES` | `3` | Retry count. `0` is allowed. |
+| `GEMINI_API_KEY` | empty | Google AI Studio key. Required for Ask. |
+| `EMBEDDING_MODEL` | empty | Set to `sentence-transformers/all-MiniLM-L6-v2`. |
 | `EMBEDDING_BATCH_SIZE` | `64` | Embedding batch size. |
-| `EMBEDDING_DIMENSIONS` | `1536` | Must match the `vector(1536)` schema. Retrieval rejects any other value. |
+| `EMBEDDING_DIMENSIONS` | `384` | Must match the `vector(384)` schema. Retrieval rejects any other value. |
 | `RETRIEVAL_FTS_CANDIDATE_LIMIT` | `40` | Full-text candidates considered before fusion. |
 | `RETRIEVAL_VECTOR_CANDIDATE_LIMIT` | `40` | Cosine candidates considered before fusion. |
 | `RETRIEVAL_RESULT_LIMIT` | `8` | Maximum evidence chunks returned after fusion. |
 | `RETRIEVAL_MAX_QUERY_CHARACTERS` | `2000` | Maximum query length after trimming. |
-| `LLM_FAST_MODEL` | empty | Analyze model ID. Required for Ask. |
+| `LLM_FAST_MODEL` | empty | Analyze model ID, for example `gemini-3.5-flash-lite`. Required for Ask. |
 | `LLM_ANSWER_MODEL` | empty | Generate/repair model ID. Required for Ask. |
 | `LLM_JUDGE_MODEL` | empty | Grade and Verify model ID. Required for Ask. |
 | `LLM_TIMEOUT_SECONDS` | `30` | Timeout applied to every LLM provider call. |
-| `LLM_MAX_RETRIES` | `2` | Additional LLM retries after the first attempt. SDK retries are disabled. |
+| `LLM_MAX_RETRIES` | `2` | Additional LLM retries after the first attempt. Retries are applied by the app: 2s then doubling up to 8s, or longer (up to 60s) when Gemini asks. |
 | `ASK_MAX_QUESTION_CHARACTERS` | `2000` | Maximum Ask question length after trimming. |
 | `AGENT_MAX_RETRIEVAL_ATTEMPTS` | `2` | Maximum retrieval attempts, including the first search. |
 | `AGENT_MAX_REPAIR_ATTEMPTS` | `1` | Maximum answer-repair attempts. |
@@ -152,7 +150,7 @@ Copy `.env.example` to `.env`. Important settings:
 Public responses omit storage paths, checksums, heartbeat timestamps, secrets, and internal exception details.
 
 - `GET /api/health` — process liveness. Returns 200 when the API is up. Does not touch the database.
-- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable, the `vector` extension is installed, and migrations `001`, `002`, `003`, and `004` are recorded; otherwise 503.
+- `GET /api/ready` — readiness. Returns 200 when PostgreSQL is reachable, the `vector` extension is installed, and migrations `001` through `005` are recorded; otherwise 503.
 - `GET /api/collections/default` — default collection metadata.
 - `POST /api/collections/{collection_id}/documents` — multipart upload in field `file`. Returns 201 with the ready document.
 - `GET /api/collections/{collection_id}/documents` — document list without extracted text.
@@ -161,7 +159,7 @@ Public responses omit storage paths, checksums, heartbeat timestamps, secrets, a
 - `DELETE /api/collections/{collection_id}/documents/{document_id}` — delete the document and stored original. Returns 204.
 - `POST /api/collections/{collection_id}/ask` — ask a collection-scoped documentation question. JSON body: `{"question":"..."}`. Returns `answered`, `partial`, `clarification_required`, or `abstained`.
 
-Upload errors use safe status codes: 400 for invalid or unreadable documents, 409 for a pending or ready checksum duplicate in the same collection, 413 for oversized uploads, 415 for unsupported formats, 502 for embedding provider failures, and 503 when embeddings are not configured. Failed ingestions keep a `failed` document record and the original file.
+Upload errors use safe status codes: 400 for invalid or unreadable documents, 409 for a pending or ready checksum duplicate in the same collection, 413 for oversized uploads, 415 for unsupported formats, 502 for embedding model failures, and 503 when embeddings are not configured. Failed ingestions keep a `failed` document record and the original file.
 
 ```bash
 curl -sS http://127.0.0.1:8000/api/health
@@ -196,6 +194,7 @@ Ordinary backend tests, including skippable Compose integration tests:
 cd backend
 uv run ruff check .
 uv run ruff format --check .
+uv run mypy
 uv run pytest
 ```
 
@@ -261,7 +260,7 @@ If the `vector` extension is missing after a Compose change, reset the local vol
 
 - Ask is a single-turn JSON API. There is no chat history, SSE, or frontend Ask UI yet.
 - FastEmbed reranking, neighboring-chunk expansion, and HNSW indexes are not implemented.
-- LLM model IDs remain configurable and are empty in `.env.example` until they are approved.
+- LLM model IDs are configurable and empty in `.env.example`; `gemini-3.5-flash-lite` was verified.
 - If the first retrieval returns no evidence, Ask abstains and does not retry.
 - Full-text search indexes chunk content with the `simple` configuration. Identifier-token infrastructure is not included.
 - Ingestion is synchronous and uses an in-process active-document registry, so this milestone assumes a single API process.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import secrets
@@ -101,15 +102,17 @@ class FileStorage:
         relative = self._validate_relative_path(storage_path)
         collection_name, document_name, stored_name = relative.parts
 
-        with self._open_root_fd(create=True) as root_fd:
-            with self._open_directory(
+        with (
+            self._open_root_fd(create=True) as root_fd,
+            self._open_directory(
                 root_fd, collection_name, create=True
-            ) as collection_fd:
-                with self._open_directory(
-                    collection_fd, document_name, create=True
-                ) as document_fd:
-                    self._reject_existing_destination(document_fd, stored_name)
-                    self._store_exclusive(root_fd, document_fd, stored_name, content)
+            ) as collection_fd,
+            self._open_directory(
+                collection_fd, document_name, create=True
+            ) as document_fd,
+        ):
+            self._reject_existing_destination(document_fd, stored_name)
+            self._store_exclusive(root_fd, document_fd, stored_name, content)
         return storage_path
 
     def resolve(self, storage_path: str) -> Path:
@@ -144,20 +147,22 @@ class FileStorage:
         relative = self._validate_relative_path(storage_path)
         collection_name, document_name, stored_name = relative.parts
 
-        with self._open_root_fd(create=False) as root_fd:
-            with self._open_directory(
+        with (
+            self._open_root_fd(create=False) as root_fd,
+            self._open_directory(
                 root_fd, collection_name, create=False
-            ) as collection_fd:
-                with self._open_directory(
-                    collection_fd, document_name, create=False
-                ) as document_fd:
-                    file_fd = self._open_regular_file(document_fd, stored_name)
-                    try:
-                        return self._read_fd(file_fd)
-                    except OSError as exc:
-                        raise StorageError("Failed to read stored file") from exc
-                    finally:
-                        os.close(file_fd)
+            ) as collection_fd,
+            self._open_directory(
+                collection_fd, document_name, create=False
+            ) as document_fd,
+        ):
+            file_fd = self._open_regular_file(document_fd, stored_name)
+            try:
+                return self._read_fd(file_fd)
+            except OSError as exc:
+                raise StorageError("Failed to read stored file") from exc
+            finally:
+                os.close(file_fd)
 
     def delete(self, storage_path: str) -> None:
         relative = self._validate_relative_path(storage_path)
@@ -319,10 +324,8 @@ class FileStorage:
             except OSError as exc:
                 raise StorageError("Failed to store original file") from exc
             finally:
-                try:
+                with contextlib.suppress(OSError):
                     os.unlink(temp_name, dir_fd=temp_fd)
-                except OSError:
-                    pass
 
     def _create_temp_file(self, temp_fd: int) -> tuple[str, int]:
         for _ in range(16):
@@ -342,10 +345,8 @@ class FileStorage:
                 os.fchmod(fd, FILE_MODE)
             except OSError as exc:
                 os.close(fd)
-                try:
+                with contextlib.suppress(OSError):
                     os.unlink(temp_name, dir_fd=temp_fd)
-                except OSError:
-                    pass
                 raise StorageError("Failed to create temporary upload file") from exc
             return temp_name, fd
         raise StorageError("Failed to create temporary upload file")

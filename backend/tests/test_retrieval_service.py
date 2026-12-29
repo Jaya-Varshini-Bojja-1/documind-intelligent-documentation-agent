@@ -17,7 +17,7 @@ from app.retrieval.errors import RetrievalConfigError, RetrievalQueryError
 from app.retrieval.repository import RetrievalCandidate
 from app.retrieval.service import retrieve_evidence
 
-DIMENSIONS = 1536
+DIMENSIONS = 384
 COLLECTION_ID = UUID("00000000-0000-0000-0000-000000000001")
 CHUNK_A = UUID("00000000-0000-0000-0000-00000000000a")
 CHUNK_B = UUID("00000000-0000-0000-0000-00000000000b")
@@ -34,7 +34,7 @@ class FakeEmbeddingsAPI:
         return self._handler(kwargs)
 
 
-class FakeOpenAI:
+class FakeEmbeddingBackend:
     def __init__(self, handler: Callable[[dict[str, Any]], Any]) -> None:
         self.embeddings = FakeEmbeddingsAPI(handler)
 
@@ -56,17 +56,13 @@ def _success_handler(kwargs: dict[str, Any]) -> SimpleNamespace:
 def _client(
     handler: Callable[[dict[str, Any]], Any] | None = None,
     **overrides: Any,
-) -> tuple[EmbeddingsClient, FakeOpenAI]:
-    fake = FakeOpenAI(handler if handler is not None else _success_handler)
+) -> tuple[EmbeddingsClient, FakeEmbeddingBackend]:
+    fake = FakeEmbeddingBackend(handler if handler is not None else _success_handler)
     params = {
-        "api_key": "sk-test",
-        "model": "text-embedding-3-small",
-        "timeout_seconds": 5.0,
-        "max_retries": 0,
+        "model": "sentence-transformers/all-MiniLM-L6-v2",
         "batch_size": 64,
         "dimensions": DIMENSIONS,
         "client": fake,
-        "sleeper": lambda _delay: None,
     }
     params.update(overrides)
     return EmbeddingsClient(**params), fake
@@ -204,7 +200,7 @@ def test_retrieve_evidence_rejects_non_schema_dimensions(
     monkeypatch: pytest.MonkeyPatch, retrieval_stubs: dict[str, Any]
 ) -> None:
     client, fake = _client()
-    with pytest.raises(RetrievalConfigError, match="1536"):
+    with pytest.raises(RetrievalConfigError, match="384"):
         retrieve_evidence(
             COLLECTION_ID,
             "auth tokens",
@@ -218,8 +214,8 @@ def test_retrieve_evidence_fails_closed_on_missing_embedding_config(
     monkeypatch: pytest.MonkeyPatch, retrieval_stubs: dict[str, Any]
 ) -> None:
     retrieval_stubs["fts"] = [_candidate(CHUNK_A, fts_score=0.9)]
-    client, fake = _client(api_key="")
-    with pytest.raises(EmbeddingConfigError, match="OPENAI_API_KEY"):
+    client, fake = _client(model="")
+    with pytest.raises(EmbeddingConfigError, match="EMBEDDING_MODEL"):
         retrieve_evidence(
             COLLECTION_ID,
             "auth tokens",

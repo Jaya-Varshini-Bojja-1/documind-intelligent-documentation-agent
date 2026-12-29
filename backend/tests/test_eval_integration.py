@@ -102,7 +102,7 @@ def test_variants_run_and_persist_snapshot(
     assert summary["held_out"] is False
     run = get_run(summary["run_id"], connection=db_conn)
     snapshot = run["snapshot"]
-    assert snapshot["schema_versions"][-1] == "004"
+    assert snapshot["schema_versions"][-1] == "005"
     assert "sk-test" not in str(snapshot)
     after = list_documents(default.id, connection=db_conn)
     assert [item.id for item in before] == [item.id for item in after]

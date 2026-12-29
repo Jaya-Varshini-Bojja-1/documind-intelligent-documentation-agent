@@ -27,6 +27,14 @@ def database_url_for(db_name: str) -> str:
 
 
 def cleanup_test_rows(connection: psycopg.Connection) -> None:
+    """Delete test rows. Refuses to run against a database not named for tests."""
+    (database,) = connection.execute("SELECT current_database()").fetchone()
+    if "test" not in database:
+        raise RuntimeError(
+            f"Refusing to delete rows from non-test database {database!r}. "
+            "Run the tests with DATABASE_URL pointing at a database whose name "
+            "contains 'test'."
+        )
     connection.execute("DELETE FROM eval_run_judgements")
     connection.execute("DELETE FROM eval_run_metrics")
     connection.execute("DELETE FROM eval_run_items")

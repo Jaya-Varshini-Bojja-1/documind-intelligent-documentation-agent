@@ -30,8 +30,8 @@ def make_settings(monkeypatch: Any, **overrides: Any) -> Settings:
     )
     settings = Settings(_env_file=None)
     values = {
-        "openai_api_key": "sk-test",
-        "embedding_model": "text-embedding-3-small",
+        "gemini_api_key": "sk-test",
+        "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
         "llm_fast_model": "fast-model",
         "llm_answer_model": "answer-model",
         "llm_judge_model": "judge-model",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from io import BytesIO
 
-from pypdf import PdfReader
+from pypdf import PageObject, PdfReader
 from pypdf.errors import PdfReadError
 
 from app.ingest.errors import EmptyDocumentError, InvalidDocumentError
@@ -43,7 +43,7 @@ def parse_pdf(
         remaining = limits.max_extracted_characters - total_chars
         try:
             raw = _extract_page_text(page, remaining)
-        except _CharacterLimitExceeded:
+        except _CharacterLimitError:
             raise InvalidDocumentError("Extracted character count exceeded") from None
         except InvalidDocumentError:
             raise
@@ -73,11 +73,11 @@ def parse_pdf(
     return text, tuple(sections)
 
 
-class _CharacterLimitExceeded(Exception):
+class _CharacterLimitError(Exception):
     """Raised by the PDF visitor when the remaining character budget is exhausted."""
 
 
-def _extract_page_text(page: object, remaining: int) -> str:
+def _extract_page_text(page: PageObject, remaining: int) -> str:
     extracted = 0
 
     def visitor_text(
@@ -90,9 +90,9 @@ def _extract_page_text(page: object, remaining: int) -> str:
         nonlocal extracted
         extracted += len(text or "")
         if extracted > remaining:
-            raise _CharacterLimitExceeded
+            raise _CharacterLimitError
 
     raw = page.extract_text(visitor_text=visitor_text) or ""
     if len(raw) > remaining:
-        raise _CharacterLimitExceeded
+        raise _CharacterLimitError
     return raw

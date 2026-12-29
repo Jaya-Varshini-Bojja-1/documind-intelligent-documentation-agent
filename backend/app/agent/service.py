@@ -3,21 +3,35 @@
 from __future__ import annotations
 
 import logging
-from uuid import UUID, uuid4
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
 
 import psycopg
+from langgraph.graph.state import CompiledStateGraph
 
 from app.agent.errors import AskExecutionError, AskQueryError
 from app.agent.graph import build_ask_graph
 from app.agent.runtime import AskRuntime, require_ask_configuration
 from app.agent.schemas import AskResult
-from app.agent.state import AskState
+from app.agent.state import AskState, initial_state
 from app.config import Settings, get_settings
 from app.ingest.embeddings import EmbeddingsClient
 from app.llm.client import LLMClient
 from app.repositories import get_collection
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PreparedAsk:
+    """A validated Ask ready to run; creating it performs no LLM calls."""
+
+    collection_id: UUID
+    graph: CompiledStateGraph
+    initial: AskState
+    recursion_limit: int
 
 
 def normalize_question(question: str, max_characters: int) -> str:
@@ -31,7 +45,7 @@ def normalize_question(question: str, max_characters: int) -> str:
     return normalized
 
 
-def ask_collection(
+def prepare_ask(
     collection_id: UUID,
     question: str,
     *,
@@ -39,8 +53,9 @@ def ask_collection(
     llm: LLMClient | None = None,
     embeddings: EmbeddingsClient | None = None,
     connection: psycopg.Connection | None = None,
-    retrieve=None,
-) -> AskResult:
+    retrieve: Any = None,
+) -> PreparedAsk:
+    """Validate the request and build the graph. Raises before any LLM call."""
     resolved = settings if settings is not None else get_settings()
     normalized = normalize_question(question, resolved.ask_max_question_characters)
     get_collection(collection_id, connection=connection)
@@ -54,35 +69,20 @@ def ask_collection(
     )
     if retrieve is not None:
         runtime.retrieve = retrieve
+    return PreparedAsk(
+        collection_id=collection_id,
+        graph=build_ask_graph(runtime),
+        initial=initial_state(collection_id, normalized),
+        recursion_limit=resolved.agent_graph_recursion_limit,
+    )
 
-    graph = build_ask_graph(runtime)
-    initial: AskState = {
-        "request_id": uuid4(),
-        "collection_id": collection_id,
-        "question": normalized,
-        "analysis": None,
-        "active_query": normalized,
-        "prior_queries": [],
-        "retrieval_attempts": 0,
-        "repair_attempts": 0,
-        "accumulated_evidence": [],
-        "grade_ran": False,
-        "grade_pack": None,
-        "generation_pack": None,
-        "grade": None,
-        "decision": None,
-        "draft": None,
-        "verification": None,
-        "verified_claims": [],
-        "verified_limitations": [],
-        "final": None,
-        "trace": [],
-        "error_code": None,
-    }
+
+def ask_collection(collection_id: UUID, question: str, **kwargs: Any) -> AskResult:
+    prepared = prepare_ask(collection_id, question, **kwargs)
     try:
-        output = graph.invoke(
-            initial,
-            config={"recursion_limit": resolved.agent_graph_recursion_limit},
+        output = prepared.graph.invoke(
+            prepared.initial,
+            config={"recursion_limit": prepared.recursion_limit},
         )
     except Exception:
         logger.warning(
@@ -90,7 +90,34 @@ def ask_collection(
             extra={"collection_id": str(collection_id)},
         )
         raise
+    return _final_result(output, collection_id)
 
+
+def stream_ask(prepared: PreparedAsk) -> Iterator[dict[str, Any]]:
+    """Yield one event per finished graph step, then the final result."""
+    final: AskResult | None = None
+    try:
+        for update in prepared.graph.stream(
+            prepared.initial,
+            config={"recursion_limit": prepared.recursion_limit},
+            stream_mode="updates",
+        ):
+            for node, changes in update.items():
+                if node == "finalize" and isinstance(changes, dict):
+                    final = changes.get("final")
+                yield {"type": "step", "node": node}
+    except Exception:
+        logger.warning(
+            "Ask graph execution failed",
+            extra={"collection_id": str(prepared.collection_id)},
+        )
+        raise
+    if not isinstance(final, AskResult):
+        raise AskExecutionError("Ask workflow did not produce a final result")
+    yield {"type": "result", "result": final.model_dump(mode="json")}
+
+
+def _final_result(output: Any, collection_id: UUID) -> AskResult:
     final = output.get("final") if isinstance(output, dict) else None
     if not isinstance(final, AskResult):
         raise AskExecutionError("Ask workflow did not produce a final result")

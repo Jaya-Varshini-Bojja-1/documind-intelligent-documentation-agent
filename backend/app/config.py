@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     db_pool_min_size: int = Field(default=1, ge=1)
     db_pool_max_size: int = Field(default=5, ge=1)
     documind_cors_origins: str = "http://localhost:5173"
-    openai_api_key: str = ""
+    gemini_api_key: str = ""
     embedding_model: str = ""
     llm_fast_model: str = ""
     llm_answer_model: str = ""
@@ -35,10 +35,8 @@ class Settings(BaseSettings):
     yaml_max_nodes: int = Field(default=20_000, ge=1)
     yaml_max_expanded_visits: int = Field(default=50_000, ge=1)
     pending_heartbeat_timeout_seconds: int = Field(default=15 * 60, ge=1)
-    embedding_timeout_seconds: float = Field(default=30.0, gt=0)
-    embedding_max_retries: int = Field(default=3, ge=0)
     embedding_batch_size: int = Field(default=64, ge=1)
-    embedding_dimensions: int = Field(default=1536, ge=1)
+    embedding_dimensions: int = Field(default=384, ge=1)
     retrieval_fts_candidate_limit: int = Field(default=40, ge=1)
     retrieval_vector_candidate_limit: int = Field(default=40, ge=1)
     retrieval_result_limit: int = Field(default=8, ge=1)
@@ -133,7 +131,7 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "openai_api_key",
+        "gemini_api_key",
         "embedding_model",
         "llm_fast_model",
         "llm_answer_model",

@@ -13,7 +13,7 @@ import psycopg
 from psycopg.errors import ForeignKeyViolation, RaiseException, UniqueViolation
 from psycopg.rows import dict_row
 
-from app.db import pooled_connection, transaction
+from app.db import read_connection, transaction, vector_literal
 
 
 class _UnsetType:
@@ -184,10 +184,6 @@ def _chunk_from_row(row: dict[str, Any]) -> Chunk:
     )
 
 
-def _vector_literal(values: Sequence[float]) -> str:
-    return "[" + ",".join(str(value) for value in values) + "]"
-
-
 @contextmanager
 def _write_connection(
     connection: psycopg.Connection | None,
@@ -196,17 +192,6 @@ def _write_connection(
         yield connection
         return
     with transaction() as owned:
-        yield owned
-
-
-@contextmanager
-def _read_connection(
-    connection: psycopg.Connection | None,
-) -> Iterator[psycopg.Connection]:
-    if connection is not None:
-        yield connection
-        return
-    with pooled_connection() as owned:
         yield owned
 
 
@@ -221,7 +206,7 @@ def _raise_mapped(exc: Exception) -> None:
 def get_default_collection(
     connection: psycopg.Connection | None = None,
 ) -> Collection:
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 """
@@ -240,7 +225,7 @@ def get_collection(
     collection_id: UUID,
     connection: psycopg.Connection | None = None,
 ) -> Collection:
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 """
@@ -349,7 +334,7 @@ def get_document(
     document_id: UUID,
     connection: psycopg.Connection | None = None,
 ) -> Document:
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 f"""
@@ -375,7 +360,7 @@ def get_document_by_checksum(
     Failed documents are ignored so a retry upload can proceed. The partial
     unique index remains the final duplicate authority.
     """
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 f"""
@@ -397,7 +382,7 @@ def list_documents(
     collection_id: UUID,
     connection: psycopg.Connection | None = None,
 ) -> list[Document]:
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 f"""
@@ -420,7 +405,7 @@ def list_pending_documents(
     Each row still includes collection_id so later recovery writes remain
     collection-scoped.
     """
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 f"""
@@ -439,14 +424,14 @@ def update_document(
     document_id: UUID,
     *,
     filename: str | _UnsetType = UNSET,
-    content_type: str | None | _UnsetType = UNSET,
-    byte_size: int | None | _UnsetType = UNSET,
-    checksum_sha256: str | None | _UnsetType = UNSET,
-    storage_path: str | None | _UnsetType = UNSET,
+    content_type: str | _UnsetType | None = UNSET,
+    byte_size: int | _UnsetType | None = UNSET,
+    checksum_sha256: str | _UnsetType | None = UNSET,
+    storage_path: str | _UnsetType | None = UNSET,
     status: str | _UnsetType = UNSET,
-    error_message: str | None | _UnsetType = UNSET,
-    extracted_text: str | None | _UnsetType = UNSET,
-    ingestion_heartbeat_at: datetime | None | _UnsetType = UNSET,
+    error_message: str | _UnsetType | None = UNSET,
+    extracted_text: str | _UnsetType | None = UNSET,
+    ingestion_heartbeat_at: datetime | _UnsetType | None = UNSET,
     clear_error_message: bool = False,
     connection: psycopg.Connection | None = None,
 ) -> Document:
@@ -535,7 +520,7 @@ def insert_chunks(
                     embedding = (
                         None
                         if chunk.embedding is None
-                        else _vector_literal(chunk.embedding)
+                        else vector_literal(chunk.embedding)
                     )
                     cursor.execute(
                         f"""
@@ -586,7 +571,7 @@ def list_chunks(
     connection: psycopg.Connection | None = None,
 ) -> list[Chunk]:
     get_document(collection_id, document_id, connection=connection)
-    with _read_connection(connection) as conn:
+    with read_connection(connection) as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 f"""
@@ -608,16 +593,15 @@ def delete_chunks(
 ) -> int:
     get_document(collection_id, document_id, connection=connection)
     try:
-        with _write_connection(connection) as conn:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    """
+        with _write_connection(connection) as conn, conn.cursor() as cursor:
+            cursor.execute(
+                """
                     DELETE FROM chunks
                     WHERE collection_id = %s AND document_id = %s
                     """,
-                    (collection_id, document_id),
-                )
-                deleted = cursor.rowcount
+                (collection_id, document_id),
+            )
+            deleted = cursor.rowcount
     except Exception as exc:
         _raise_mapped(exc)
         raise
@@ -630,16 +614,15 @@ def delete_document(
     connection: psycopg.Connection | None = None,
 ) -> None:
     try:
-        with _write_connection(connection) as conn:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    """
+        with _write_connection(connection) as conn, conn.cursor() as cursor:
+            cursor.execute(
+                """
                     DELETE FROM documents
                     WHERE collection_id = %s AND id = %s
                     """,
-                    (collection_id, document_id),
-                )
-                deleted = cursor.rowcount
+                (collection_id, document_id),
+            )
+            deleted = cursor.rowcount
     except Exception as exc:
         _raise_mapped(exc)
         raise

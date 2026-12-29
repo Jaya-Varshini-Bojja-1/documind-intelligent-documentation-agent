@@ -30,7 +30,7 @@ def test_settings_accept_postgres_url(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.llm_judge_model == ""
     assert settings.db_pool_min_size == 1
     assert settings.db_pool_max_size == 5
-    assert settings.openai_api_key == ""
+    assert settings.gemini_api_key == ""
     assert settings.embedding_model == ""
     assert settings.upload_dir == DEFAULT_UPLOAD_DIR.resolve()
     assert settings.max_upload_bytes == 10 * 1024 * 1024
@@ -41,10 +41,8 @@ def test_settings_accept_postgres_url(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.yaml_max_nodes == 20_000
     assert settings.yaml_max_expanded_visits == 50_000
     assert settings.pending_heartbeat_timeout_seconds == 15 * 60
-    assert settings.embedding_timeout_seconds == 30.0
-    assert settings.embedding_max_retries == 3
     assert settings.embedding_batch_size == 64
-    assert settings.embedding_dimensions == 1536
+    assert settings.embedding_dimensions == 384
     assert settings.retrieval_fts_candidate_limit == 40
     assert settings.retrieval_vector_candidate_limit == 40
     assert settings.retrieval_result_limit == 8
@@ -97,20 +95,6 @@ def test_settings_reject_invalid_m2_limits(monkeypatch: pytest.MonkeyPatch) -> N
         Settings(_env_file=None)
 
     monkeypatch.setenv("MAX_UPLOAD_BYTES", "10485760")
-    monkeypatch.setenv("EMBEDDING_TIMEOUT_SECONDS", "0")
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)
-
-    monkeypatch.setenv("EMBEDDING_TIMEOUT_SECONDS", "30")
-    monkeypatch.setenv("EMBEDDING_MAX_RETRIES", "0")
-    settings = Settings(_env_file=None)
-    assert settings.embedding_max_retries == 0
-
-    monkeypatch.setenv("EMBEDDING_MAX_RETRIES", "-1")
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)
-
-    monkeypatch.setenv("EMBEDDING_MAX_RETRIES", "3")
     monkeypatch.setenv("PENDING_HEARTBEAT_TIMEOUT_SECONDS", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
@@ -238,6 +222,6 @@ def test_settings_keep_openai_key_optional(monkeypatch: pytest.MonkeyPatch) -> N
         "DATABASE_URL",
         "postgresql://documind:documind@127.0.0.1:5432/documind",
     )
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     settings = Settings(_env_file=None)
-    assert settings.openai_api_key == ""
+    assert settings.gemini_api_key == ""

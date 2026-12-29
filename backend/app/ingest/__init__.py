@@ -35,6 +35,7 @@ from app.ingest.validate import validate_upload
 
 __all__ = [
     "ACTIVE_INGESTIONS",
+    "INTERRUPTED_ERROR_MESSAGE",
     "ActiveIngestionRegistry",
     "DocumentChunk",
     "EmbeddingConfigError",
@@ -46,7 +47,6 @@ __all__ = [
     "EmptyDocumentError",
     "ExtractedSection",
     "ExtractionResult",
-    "INTERRUPTED_ERROR_MESSAGE",
     "IngestError",
     "IngestLimits",
     "InvalidDocumentError",
