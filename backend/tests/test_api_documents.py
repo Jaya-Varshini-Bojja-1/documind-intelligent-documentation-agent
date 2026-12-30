@@ -23,8 +23,8 @@ from tests.pdf_bytes import build_text_pdf
 
 pytestmark = pytest.mark.integration
 
-DIMENSIONS = 1536
-MODEL = "text-embedding-3-small"
+DIMENSIONS = 384
+MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 SAMPLE_MARKDOWN = b"# Auth\n\nTokens expire after 3600 seconds.\n"
 FIXTURES = Path(__file__).parent / "fixtures"
 INTERNAL_RESPONSE_KEYS = {
@@ -42,7 +42,7 @@ class FakeEmbeddingsAPI:
         return self._handler(kwargs)
 
 
-class FakeOpenAI:
+class FakeEmbeddingBackend:
     def __init__(self, handler: Callable[[dict[str, Any]], Any]) -> None:
         self.embeddings = FakeEmbeddingsAPI(handler)
 
@@ -65,14 +65,12 @@ def _embeddings(
     handler: Callable[[dict[str, Any]], Any] | None = None,
 ) -> EmbeddingsClient:
     return EmbeddingsClient(
-        api_key="sk-test",
         model=MODEL,
-        timeout_seconds=5.0,
-        max_retries=0,
         batch_size=64,
         dimensions=DIMENSIONS,
-        client=FakeOpenAI(handler if handler is not None else _success_handler),
-        sleeper=lambda _delay: None,
+        client=FakeEmbeddingBackend(
+            handler if handler is not None else _success_handler
+        ),
     )
 
 
@@ -834,25 +832,21 @@ def test_invalid_openapi_and_missing_embedding_config_are_rejected(
         "app.ingest.pipeline.EmbeddingsClient.from_settings",
         classmethod(
             lambda cls, *args, **kwargs: EmbeddingsClient(
-                api_key="",
                 model="",
-                timeout_seconds=5.0,
-                max_retries=0,
                 batch_size=64,
                 dimensions=DIMENSIONS,
-                client=FakeOpenAI(_success_handler),
-                sleeper=lambda _delay: None,
+                client=FakeEmbeddingBackend(_success_handler),
             )
         ),
     )
     missing_config = _upload(
         client,
         default.id,
-        filename="needs-key.md",
+        filename="needs-model.md",
         content=b"# Needs embeddings\n",
     )
     assert missing_config.status_code == 503
-    assert "OPENAI_API_KEY" in missing_config.json()["detail"]
+    assert "EMBEDDING_MODEL" in missing_config.json()["detail"]
     _assert_safe_response(missing_config)
 
 

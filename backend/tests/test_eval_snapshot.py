@@ -13,11 +13,11 @@ def test_snapshot_contains_required_fields_and_excludes_secrets(monkeypatch) -> 
         variants=["A", "B"],
         collection_id="eval",
         judge_repeats=1,
-        schema_versions=["001", "002", "003", "004"],
+        schema_versions=["001", "002", "003", "004", "005"],
     )
-    assert snapshot["embedding_model"] == "text-embedding-3-small"
+    assert snapshot["embedding_model"] == "sentence-transformers/all-MiniLM-L6-v2"
     assert snapshot["llm_judge_model"] == "judge-model"
-    assert snapshot["schema_versions"][-1] == "004"
+    assert snapshot["schema_versions"][-1] == "005"
     assert snapshot["prompt_hashes"]["CORRECTNESS_JUDGE_INSTRUCTIONS"]
     assert snapshot["prompt_hashes"]["FAITHFULNESS_JUDGE_INSTRUCTIONS"]
     assert snapshot["model_parameters"]["temperature"] is None
@@ -37,4 +37,4 @@ def test_snapshot_contains_required_fields_and_excludes_secrets(monkeypatch) -> 
     )
     assert snapshot["retrieval_settings"]["eval_rerank_candidate_limit"]
     assert "database_url" not in snapshot
-    assert "openai_api_key" not in snapshot
+    assert "gemini_api_key" not in snapshot

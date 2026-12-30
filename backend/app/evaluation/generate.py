@@ -14,6 +14,7 @@ from app.agent.citations import (
 )
 from app.agent.evidence import pack_records, packed_blocks
 from app.agent.schemas import GeneratedAnswer, PublicCitation
+from app.agent.state import EvidenceRecord, PackedEvidence
 from app.config import Settings
 from app.llm.client import LLMClient
 from app.llm.prompts import GENERATE_INSTRUCTIONS, pack_untrusted_evidence
@@ -30,7 +31,7 @@ def generate_from_evidence(
 ) -> dict[str, Any]:
     if not chunks:
         return _abstain(collection_id, "insufficient_evidence")
-    records = [
+    records: list[EvidenceRecord] = [
         {"citation_id": f"C{index}", "chunk": chunk}
         for index, chunk in enumerate(chunks, start=1)
     ]
@@ -61,10 +62,10 @@ def assemble_generated_answer(
     *,
     collection_id: UUID,
     draft: GeneratedAnswer,
-    pack: dict[str, Any],
+    pack: PackedEvidence,
     retrieved: list[EvidenceChunk],
 ) -> dict[str, Any]:
-    eligible = included_citation_ids(pack)  # type: ignore[arg-type]
+    eligible = included_citation_ids(pack)
     kept_claims = [
         claim for claim in draft.claims if claim_citations_valid(claim, eligible)
     ]

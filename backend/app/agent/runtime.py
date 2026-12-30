@@ -95,10 +95,10 @@ class AskRuntime:
 def require_ask_configuration(settings: Settings) -> None:
     from app.agent.errors import AskConfigError
 
-    if not settings.openai_api_key:
+    if not settings.gemini_api_key:
         raise AskConfigError(
-            "OPENAI_API_KEY is required to answer questions. "
-            "Set OPENAI_API_KEY in the environment and retry."
+            "GEMINI_API_KEY is required to answer questions. "
+            "Set GEMINI_API_KEY in the environment and retry."
         )
     missing = [
         name
@@ -112,6 +112,6 @@ def require_ask_configuration(settings: Settings) -> None:
     ]
     if missing:
         raise AskConfigError(
-            "Ask requires OPENAI_API_KEY, EMBEDDING_MODEL, LLM_FAST_MODEL, "
+            "Ask requires GEMINI_API_KEY, EMBEDDING_MODEL, LLM_FAST_MODEL, "
             "LLM_ANSWER_MODEL, and LLM_JUDGE_MODEL."
         )

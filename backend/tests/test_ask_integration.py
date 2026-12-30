@@ -31,8 +31,8 @@ from tests.helpers_ask import (
 
 pytestmark = pytest.mark.integration
 
-DIMENSIONS = 1536
-MODEL = "text-embedding-3-small"
+DIMENSIONS = 384
+MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
 class FakeEmbeddingsAPI:
@@ -43,7 +43,7 @@ class FakeEmbeddingsAPI:
         return self._handler(kwargs)
 
 
-class FakeOpenAI:
+class FakeEmbeddingBackend:
     def __init__(self, handler: Callable[[dict[str, Any]], Any]) -> None:
         self.embeddings = FakeEmbeddingsAPI(handler)
 
@@ -65,14 +65,10 @@ def _embeddings() -> EmbeddingsClient:
         )
 
     return EmbeddingsClient(
-        api_key="sk-test",
         model=MODEL,
-        timeout_seconds=5.0,
-        max_retries=0,
         batch_size=64,
         dimensions=DIMENSIONS,
-        client=FakeOpenAI(handler),
-        sleeper=lambda _delay: None,
+        client=FakeEmbeddingBackend(handler),
     )
 
 
@@ -218,8 +214,8 @@ def test_ask_http_end_to_end_with_ingested_chunks(
     db_conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     open_pool()
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-small")
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-test")
+    monkeypatch.setenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     monkeypatch.setenv("LLM_FAST_MODEL", "fast-model")
     monkeypatch.setenv("LLM_ANSWER_MODEL", "answer-model")
     monkeypatch.setenv("LLM_JUDGE_MODEL", "judge-model")

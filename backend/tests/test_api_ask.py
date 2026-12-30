@@ -29,8 +29,8 @@ def api_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[TestClient]:
     open_pool()
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-small")
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-test")
+    monkeypatch.setenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     monkeypatch.setenv("LLM_FAST_MODEL", "fast-model")
     monkeypatch.setenv("LLM_ANSWER_MODEL", "answer-model")
     monkeypatch.setenv("LLM_JUDGE_MODEL", "judge-model")
@@ -123,8 +123,8 @@ def test_ask_empty_retrieval_abstains_without_second_search(
     db_conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     open_pool()
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-small")
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-test")
+    monkeypatch.setenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     monkeypatch.setenv("LLM_FAST_MODEL", "fast-model")
     monkeypatch.setenv("LLM_ANSWER_MODEL", "answer-model")
     monkeypatch.setenv("LLM_JUDGE_MODEL", "judge-model")
@@ -154,3 +154,58 @@ def test_ask_empty_retrieval_abstains_without_second_search(
     assert response.json()["status"] == "abstained"
     assert calls["count"] == 1
     assert response.json()["trace"]["retrieval_attempts"] == 1
+
+
+def test_ask_stream_emits_steps_then_result(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json as _json
+
+    from app.api import ask as ask_api
+
+    collection = api_client.get("/api/collections/default").json()
+    events = [
+        {"type": "step", "node": "analyze"},
+        {"type": "step", "node": "finalize"},
+        {"type": "result", "result": {"status": "abstained"}},
+    ]
+    monkeypatch.setattr(ask_api, "prepare_ask", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(ask_api, "stream_ask", lambda _prepared: iter(events))
+
+    response = api_client.post(
+        f"/api/collections/{collection['id']}/ask/stream",
+        json={"question": "anything"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = [
+        _json.loads(line.removeprefix("data: "))
+        for line in response.text.split("\n\n")
+        if line.startswith("data: ")
+    ]
+    assert frames == events
+
+
+def test_ask_stream_reports_errors_as_event(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json as _json
+
+    from app.agent.errors import AskExecutionError
+    from app.api import ask as ask_api
+
+    collection = api_client.get("/api/collections/default").json()
+
+    def failing(_prepared: object):
+        yield {"type": "step", "node": "analyze"}
+        raise AskExecutionError("boom")
+
+    monkeypatch.setattr(ask_api, "prepare_ask", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(ask_api, "stream_ask", failing)
+
+    response = api_client.post(
+        f"/api/collections/{collection['id']}/ask/stream",
+        json={"question": "anything"},
+    )
+    last = response.text.strip().split("\n\n")[-1].removeprefix("data: ")
+    assert _json.loads(last) == {"type": "error", "detail": "Ask operation failed"}

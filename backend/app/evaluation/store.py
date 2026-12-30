@@ -128,15 +128,14 @@ def replace_locator_resolutions(
                 connection=connection,
             )
         return
-    with pooled_connection() as owned:
-        with owned.transaction():
-            _replace_locator_rows(
-                collection_id,
-                corpus_sha256=corpus_sha256,
-                dataset_sha256=dataset_sha256,
-                rows=rows,
-                connection=owned,
-            )
+    with pooled_connection() as owned, owned.transaction():
+        _replace_locator_rows(
+            collection_id,
+            corpus_sha256=corpus_sha256,
+            dataset_sha256=dataset_sha256,
+            rows=rows,
+            connection=owned,
+        )
 
 
 def _replace_locator_rows(
@@ -280,7 +279,6 @@ def _fetch_all(
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(sql, params)
             return list(cursor.fetchall())
-    with pooled_connection() as owned:
-        with owned.cursor(row_factory=dict_row) as cursor:
-            cursor.execute(sql, params)
-            return list(cursor.fetchall())
+    with pooled_connection() as owned, owned.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(sql, params)
+        return list(cursor.fetchall())

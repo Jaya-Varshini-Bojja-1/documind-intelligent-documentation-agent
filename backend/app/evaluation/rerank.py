@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.agent.evidence import packed_blocks
+from app.agent.state import EvidenceRecord
 from app.config import Settings
 from app.evaluation.prompts import RERANK_INSTRUCTIONS
 from app.evaluation.schemas import RerankResult
@@ -38,7 +39,7 @@ def rerank_candidates(
     citation_map = {
         f"C{index}": chunk for index, chunk in enumerate(candidates, start=1)
     }
-    records = [
+    records: list[EvidenceRecord] = [
         {"citation_id": citation_id, "chunk": chunk}
         for citation_id, chunk in citation_map.items()
     ]

@@ -2,6 +2,7 @@ import pytest
 from app.db import check_database_ready
 from app.main import app
 from fastapi.testclient import TestClient
+
 from tests.conftest import postgres_available
 
 

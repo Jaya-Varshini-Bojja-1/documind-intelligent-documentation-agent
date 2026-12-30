@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 
@@ -18,7 +18,7 @@ from app.agent.routing import route_after_analyze, route_after_decision
 from app.agent.runtime import AskRuntime, require_ask_configuration
 from app.agent.schemas import AskResult
 from app.agent.service import normalize_question
-from app.agent.state import AskState
+from app.agent.state import AskState, initial_state
 from app.config import Settings
 from app.evaluation.finalize import finalize_no_verify_node
 from app.ingest.embeddings import EmbeddingsClient
@@ -79,29 +79,7 @@ def ask_without_verification(
         retrieve=retrieve,
     )
     graph = build_no_verify_graph(runtime)
-    initial: AskState = {
-        "request_id": uuid4(),
-        "collection_id": collection_id,
-        "question": normalized,
-        "analysis": None,
-        "active_query": normalized,
-        "prior_queries": [],
-        "retrieval_attempts": 0,
-        "repair_attempts": 0,
-        "accumulated_evidence": [],
-        "grade_ran": False,
-        "grade_pack": None,
-        "generation_pack": None,
-        "grade": None,
-        "decision": None,
-        "draft": None,
-        "verification": None,
-        "verified_claims": [],
-        "verified_limitations": [],
-        "final": None,
-        "trace": [],
-        "error_code": None,
-    }
+    initial = initial_state(collection_id, normalized)
     output = graph.invoke(
         initial,
         config={"recursion_limit": settings.agent_graph_recursion_limit},

@@ -5,6 +5,7 @@ from __future__ import annotations
 import multiprocessing
 import time
 from collections.abc import Callable
+from multiprocessing.process import BaseProcess
 from queue import Empty
 from typing import Any
 from uuid import UUID
@@ -178,7 +179,7 @@ def run_variant_with_timeout(
 
 
 def _await_result(
-    process: multiprocessing.Process,
+    process: BaseProcess,
     queue: Any,
     deadline: float,
     recorder: UsageRecorder | None,
@@ -197,7 +198,7 @@ def _await_result(
                 message = _get_nowait(queue)
                 if message is None:
                     _drain_queue(queue, recorder)
-                    raise RuntimeError("execution_error")
+                    raise RuntimeError("execution_error") from None
             else:
                 continue
         if not isinstance(message, dict):
@@ -393,7 +394,7 @@ def _queue_recorder(queue: Any) -> UsageRecorder:
     return recorder
 
 
-def _stop_process(process: multiprocessing.Process) -> None:
+def _stop_process(process: BaseProcess) -> None:
     if not process.is_alive():
         return
     process.terminate()

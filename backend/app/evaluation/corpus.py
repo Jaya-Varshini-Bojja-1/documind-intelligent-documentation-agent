@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import cast
 from uuid import UUID
 
 import psycopg
@@ -107,7 +108,7 @@ def ingest_corpus(
             retired = _retire_superseded_ready_documents(
                 collection,
                 filename=path.name,
-                keep_id=desired["id"],
+                keep_id=cast(UUID, desired["id"]),
                 storage=resolved_storage,
                 connection=connection,
             )

@@ -28,8 +28,8 @@ from app.storage import FileStorage
 
 pytestmark = pytest.mark.integration
 
-DIMENSIONS = 1536
-MODEL = "text-embedding-3-small"
+DIMENSIONS = 384
+MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
 class FakeEmbeddingsAPI:
@@ -42,7 +42,7 @@ class FakeEmbeddingsAPI:
         return self._handler(kwargs)
 
 
-class FakeOpenAI:
+class FakeEmbeddingBackend:
     def __init__(self, handler: Callable[[dict[str, Any]], Any]) -> None:
         self.embeddings = FakeEmbeddingsAPI(handler)
 
@@ -64,14 +64,10 @@ def _embeddings_for(vector: list[float]) -> EmbeddingsClient:
         )
 
     return EmbeddingsClient(
-        api_key="sk-test",
         model=MODEL,
-        timeout_seconds=5.0,
-        max_retries=0,
         batch_size=64,
         dimensions=DIMENSIONS,
-        client=FakeOpenAI(handler),
-        sleeper=lambda _delay: None,
+        client=FakeEmbeddingBackend(handler),
     )
 
 

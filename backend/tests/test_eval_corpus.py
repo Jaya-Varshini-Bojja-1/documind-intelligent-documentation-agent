@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import shutil
 from uuid import UUID
@@ -508,7 +509,7 @@ def test_orphan_recovery_record_survives_after_exception_handling(
     original = _ready_document(collection.id, TARGET_FILENAME, db_conn)
     original_path = original.storage_path
     failing_storage = _FailingDeleteStorage(storage_root, original_path)
-    try:
+    with contextlib.suppress(CorpusCleanupError):
         _delete_evaluation_document(
             collection,
             original.id,
@@ -516,8 +517,6 @@ def test_orphan_recovery_record_survives_after_exception_handling(
             storage=failing_storage,
             connection=db_conn,
         )
-    except CorpusCleanupError:
-        pass
     orphans = list_evaluation_storage_orphans(collection.id, connection=db_conn)
     assert len(orphans) == 1
     assert orphans[0]["collection_id"] == str(collection.id)

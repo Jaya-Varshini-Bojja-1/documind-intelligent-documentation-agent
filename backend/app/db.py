@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import TypedDict
 
@@ -65,15 +65,14 @@ def transaction(
         yield connection
         return
 
-    with pooled_connection() as pooled:
-        with pooled.transaction():
-            yield pooled
+    with pooled_connection() as pooled, pooled.transaction():
+        yield pooled
 
 
 def check_database_ready() -> ReadyStatus:
     """Return Postgres, pgvector, and schema readiness without credentials."""
     settings = get_settings()
-    unavailable = {
+    unavailable: ReadyStatus = {
         "ready": False,
         "postgres": "unavailable",
         "pgvector": "unavailable",
@@ -100,9 +99,9 @@ def check_database_ready() -> ReadyStatus:
                 if migrations_table is not None:
                     cursor.execute(
                         """
-                        SELECT COUNT(*) = 4
+                        SELECT COUNT(*) = 5
                         FROM schema_migrations
-                        WHERE version IN ('001', '002', '003', '004')
+                        WHERE version IN ('001', '002', '003', '004', '005')
                         """
                     )
                     schema_applied = cursor.fetchone()
@@ -118,3 +117,20 @@ def check_database_ready() -> ReadyStatus:
         "pgvector": pgvector,
         "schema": schema,
     }
+
+
+@contextmanager
+def read_connection(
+    connection: psycopg.Connection | None,
+) -> Iterator[psycopg.Connection]:
+    """Use the caller's connection, or borrow one from the pool."""
+    if connection is not None:
+        yield connection
+        return
+    with pooled_connection() as owned:
+        yield owned
+
+
+def vector_literal(values: Sequence[float]) -> str:
+    """Format an embedding as a pgvector text literal."""
+    return "[" + ",".join(str(value) for value in values) + "]"

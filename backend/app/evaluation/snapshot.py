@@ -39,8 +39,6 @@ def build_snapshot(
         "llm_judge_model": settings.llm_judge_model,
         "model_parameters": {
             "embedding_dimensions": settings.embedding_dimensions,
-            "embedding_timeout_seconds": settings.embedding_timeout_seconds,
-            "embedding_max_retries": settings.embedding_max_retries,
             "embedding_batch_size": settings.embedding_batch_size,
             "llm_timeout_seconds": settings.llm_timeout_seconds,
             "llm_max_retries": settings.llm_max_retries,
@@ -167,11 +165,11 @@ def applied_schema_versions(connection: Any) -> list[str]:
 def _assert_no_secrets(snapshot: dict[str, Any], settings: Settings) -> None:
     serialized = str(snapshot)
     secrets = [
-        settings.openai_api_key,
+        settings.gemini_api_key,
         settings.database_url,
     ]
     for secret in secrets:
         if secret and secret in serialized:
             raise RuntimeError("Evaluation snapshot must not contain secrets")
-    if "OPENAI_API_KEY" in serialized or "postgresql://" in serialized:
+    if "GEMINI_API_KEY" in serialized or "postgresql://" in serialized:
         raise RuntimeError("Evaluation snapshot must not contain secrets")

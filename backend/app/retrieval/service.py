@@ -74,7 +74,7 @@ def retrieve_evidence(
     query_embedding = vectors[0]
     if len(query_embedding) != REQUIRED_EMBEDDING_DIMENSIONS:
         raise RetrievalConfigError(
-            "Query embedding dimensions must match the vector(1536) schema"
+            "Query embedding dimensions must match the vector(384) schema"
         )
 
     fts_hits = search_fts(
@@ -118,7 +118,7 @@ def _normalize_query(query: str, max_characters: int) -> str:
 def _require_schema_dimensions(settings: Settings) -> None:
     if settings.embedding_dimensions != REQUIRED_EMBEDDING_DIMENSIONS:
         raise RetrievalConfigError(
-            "EMBEDDING_DIMENSIONS must be 1536 to match the vector schema"
+            "EMBEDDING_DIMENSIONS must be 384 to match the vector schema"
         )
 
 

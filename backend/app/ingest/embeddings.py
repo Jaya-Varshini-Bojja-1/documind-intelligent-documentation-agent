@@ -1,4 +1,4 @@
-"""OpenAI embeddings client for ingestion and later retrieval."""
+"""Local sentence-transformers embeddings for ingestion and retrieval."""
 
 from __future__ import annotations
 
@@ -6,22 +6,12 @@ import logging
 import math
 import time
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 from typing import Any, Protocol
-
-from openai import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    OpenAI,
-    RateLimitError,
-)
 
 from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
-
-_RETRYABLE_STATUS_CODES = frozenset({408, 409, 429})
-_MAX_BACKOFF_SECONDS = 8.0
 
 
 class EmbeddingError(Exception):
@@ -48,34 +38,63 @@ class _EmbeddingsAPI(Protocol):
     def create(self, **kwargs: Any) -> Any: ...
 
 
-class _OpenAIClient(Protocol):
+class _Backend(Protocol):
     embeddings: _EmbeddingsAPI
 
 
+@lru_cache(maxsize=2)
+def _load_model(name: str) -> Any:
+    """Load a model once per process; the first call may download it."""
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(name)
+
+
+class _LocalEmbeddings:
+    def create(self, *, input: list[str], model: str, dimensions: int) -> Any:
+        try:
+            loaded = _load_model(model)
+        except Exception as exc:
+            raise EmbeddingConfigError("Embedding model could not be loaded") from exc
+        if loaded.get_embedding_dimension() != dimensions:
+            raise EmbeddingConfigError(
+                "EMBEDDING_DIMENSIONS does not match the embedding model"
+            )
+        vectors = loaded.encode(
+            input,
+            batch_size=len(input),
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
+        return {
+            "data": [
+                {"index": index, "embedding": vector.tolist()}
+                for index, vector in enumerate(vectors)
+            ]
+        }
+
+
+class _LocalBackend:
+    def __init__(self) -> None:
+        self.embeddings = _LocalEmbeddings()
+
+
 class EmbeddingsClient:
-    """Generate embeddings with batching, retries, and response validation."""
+    """Generate embeddings with batching and response validation."""
 
     def __init__(
         self,
         *,
-        api_key: str,
         model: str,
-        timeout_seconds: float,
-        max_retries: int,
         batch_size: int,
         dimensions: int,
-        client: _OpenAIClient | None = None,
-        sleeper: Callable[[float], None] | None = None,
+        client: _Backend | None = None,
         usage_recorder: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        self._api_key = api_key.strip()
         self._model = model.strip()
-        self._timeout_seconds = timeout_seconds
-        self._max_retries = max_retries
         self._batch_size = batch_size
         self._dimensions = dimensions
-        self._client = client
-        self._sleeper = sleeper if sleeper is not None else time.sleep
+        self._client = client if client is not None else _LocalBackend()
         self._usage_recorder = usage_recorder
 
     @classmethod
@@ -83,20 +102,15 @@ class EmbeddingsClient:
         cls,
         settings: Settings | None = None,
         *,
-        client: _OpenAIClient | None = None,
-        sleeper: Callable[[float], None] | None = None,
+        client: _Backend | None = None,
         usage_recorder: Callable[[dict[str, Any]], None] | None = None,
     ) -> EmbeddingsClient:
         resolved = settings if settings is not None else get_settings()
         return cls(
-            api_key=resolved.openai_api_key,
             model=resolved.embedding_model,
-            timeout_seconds=resolved.embedding_timeout_seconds,
-            max_retries=resolved.embedding_max_retries,
             batch_size=resolved.embedding_batch_size,
             dimensions=resolved.embedding_dimensions,
             client=client,
-            sleeper=sleeper,
             usage_recorder=usage_recorder,
         )
 
@@ -113,11 +127,6 @@ class EmbeddingsClient:
         return tuple(vectors)
 
     def _require_configuration(self) -> None:
-        if not self._api_key:
-            raise EmbeddingConfigError(
-                "OPENAI_API_KEY is required to generate embeddings. "
-                "Set OPENAI_API_KEY in the environment and retry."
-            )
         if not self._model:
             raise EmbeddingConfigError(
                 "EMBEDDING_MODEL is required to generate embeddings. "
@@ -127,16 +136,23 @@ class EmbeddingsClient:
             raise EmbeddingConfigError("EMBEDDING_BATCH_SIZE must be at least 1")
         if self._dimensions < 1:
             raise EmbeddingConfigError("EMBEDDING_DIMENSIONS must be at least 1")
-        if self._max_retries < 0:
-            raise EmbeddingConfigError("EMBEDDING_MAX_RETRIES must be at least 0")
-        if self._timeout_seconds <= 0:
-            raise EmbeddingConfigError(
-                "EMBEDDING_TIMEOUT_SECONDS must be greater than 0"
-            )
 
     def _embed_batch(self, batch: Sequence[str]) -> list[tuple[float, ...]]:
         started = time.perf_counter()
-        response = self._create_with_retries(batch)
+        try:
+            response = self._client.embeddings.create(
+                input=list(batch),
+                model=self._model,
+                dimensions=self._dimensions,
+            )
+        except EmbeddingError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Embedding provider request failed",
+                extra={"error_type": type(exc).__name__, "batch_size": len(batch)},
+            )
+            raise EmbeddingProviderError("Embedding provider request failed") from exc
         self._record_usage(
             response=response,
             latency_ms=int((time.perf_counter() - started) * 1000),
@@ -146,52 +162,6 @@ class EmbeddingsClient:
             expected_count=len(batch),
             dimensions=self._dimensions,
         )
-
-    def _create_with_retries(self, batch: Sequence[str]) -> Any:
-        client = self._get_client()
-        attempts = 1 + self._max_retries
-        last_error: Exception | None = None
-        for attempt in range(1, attempts + 1):
-            try:
-                return client.embeddings.create(
-                    input=list(batch),
-                    model=self._model,
-                    dimensions=self._dimensions,
-                    encoding_format="float",
-                    timeout=self._timeout_seconds,
-                )
-            except Exception as exc:
-                last_error = exc
-                retryable = _is_retryable(exc)
-                if not retryable or attempt >= attempts:
-                    logger.warning(
-                        "Embedding provider request failed",
-                        extra={
-                            "attempt": attempt,
-                            "retryable": retryable,
-                            "error_type": type(exc).__name__,
-                            "status_code": getattr(exc, "status_code", None),
-                            "batch_size": len(batch),
-                        },
-                    )
-                    raise EmbeddingProviderError(
-                        "Embedding provider request failed"
-                    ) from exc
-                delay = min(0.5 * (2 ** (attempt - 1)), _MAX_BACKOFF_SECONDS)
-                logger.warning(
-                    "Embedding provider request failed; retrying",
-                    extra={
-                        "attempt": attempt,
-                        "max_attempts": attempts,
-                        "error_type": type(exc).__name__,
-                        "status_code": getattr(exc, "status_code", None),
-                        "batch_size": len(batch),
-                    },
-                )
-                self._sleeper(delay)
-        raise EmbeddingProviderError(
-            "Embedding provider request failed"
-        ) from last_error
 
     def _record_usage(self, *, response: Any, latency_ms: int) -> None:
         if self._usage_recorder is None:
@@ -211,15 +181,6 @@ class EmbeddingsClient:
             }
         )
 
-    def _get_client(self) -> _OpenAIClient:
-        if self._client is None:
-            self._client = OpenAI(
-                api_key=self._api_key,
-                timeout=self._timeout_seconds,
-                max_retries=0,
-            )
-        return self._client
-
 
 def _normalize_texts(texts: Sequence[str]) -> tuple[str, ...]:
     if isinstance(texts, (str, bytes)):
@@ -234,14 +195,6 @@ def _normalize_texts(texts: Sequence[str]) -> tuple[str, ...]:
             raise EmbeddingInputError(f"Embedding input at index {index} is empty")
         normalized.append(text)
     return tuple(normalized)
-
-
-def _is_retryable(exc: Exception) -> bool:
-    if isinstance(exc, (APITimeoutError, APIConnectionError, RateLimitError)):
-        return True
-    if isinstance(exc, APIStatusError):
-        return exc.status_code in _RETRYABLE_STATUS_CODES or exc.status_code >= 500
-    return False
 
 
 def _validate_embedding_response(

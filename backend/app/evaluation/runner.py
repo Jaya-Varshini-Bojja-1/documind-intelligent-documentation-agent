@@ -597,7 +597,7 @@ def _persist_faithfulness(
 
 
 def _normalize_variants(variants: list[str] | None) -> list[str]:
-    selected = list(ALLOWED_VARIANTS) if not variants else variants
+    selected: list[str] = list(variants) if variants else [*ALLOWED_VARIANTS]
     unknown = [item for item in selected if item not in ALLOWED_VARIANTS]
     if unknown:
         raise EvaluationError(f"Unknown variants: {unknown}")
